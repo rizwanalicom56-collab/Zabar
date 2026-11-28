@@ -1,84 +1,126 @@
 import os
+import json
 import uuid
+import base64
 import streamlit as st
+import streamlit.components.v1 as components
 from parser import process_fab_pdf
 
 # --- PAGE CONFIG ---
 st.set_page_config(
-    page_title="UAE Statement Pro | FAB to Excel",
+    page_title="Salamum | FAB Statement to Excel",
     page_icon="📊",
-    layout="centered"
+    layout="centered",
 )
 
-# --- CUSTOM CSS (60-30-10 RULE + POPPINS + HIDE STREAMLIT BRANDING) ---
-st.markdown("""
-    <style>
-    @import url('https://googleapis.com');
-    
-    html, body, [class*="css"] {
-        font-family: 'Poppins', sans-serif;
-    }
-    #MainMenu {visibility: hidden;}
-    footer {visibility: hidden;}
-    header {visibility: hidden;}
-    
-    .top-banner {
-        background-color: #3E2723;
-        color: #FAF9F6;
-        padding: 18px 24px;
-        border-radius: 12px;
-        margin-bottom: 22px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-    }
-    .top-banner h2 {
-        color: #FAF9F6 !important;
-        margin: 0;
-        font-size: 1.35rem;
-    }
-    .gold-badge {
-        background-color: #C87D32;
-        color: #FFFFFF;
-        padding: 5px 12px;
-        border-radius: 20px;
-        font-size: 0.78rem;
-        font-weight: 600;
-    }
-    .back-link {
-        text-decoration: none;
-        color: #3E2723;
-        font-weight: 600;
-        font-size: 0.9rem;
-    }
-    </style>
-""", unsafe_allow_html=True)
-
-# --- STORAGE & SETTINGS ---
 os.makedirs("temp_files", exist_ok=True)
-NETLIFY_HOME_URL = "https://netlify.app"  # <-- Apna Netlify landing page link yahan dalein
 
-# --- TOP NAVIGATION & HEADER ---
-st.markdown(f'<a href="{NETLIFY_HOME_URL}" class="back-link">← Back to Home</a>', unsafe_allow_html=True)
-st.write("")
+IS_PRO = False  # Pro logic baad mein yahan se control hoga
 
-st.markdown("""
-    <div class="top-banner">
-        <div>
-            <h2>UAE Statement Pro</h2>
-            <small>First Abu Dhabi Bank (FAB) PDF to Audited Excel</small>
-        </div>
-        <span class="gold-badge">FREE PREVIEW (3 PAGES)</span>
-    </div>
-""", unsafe_allow_html=True)
 
-# --- UPLOAD SECTION ---
-st.subheader("Upload Your Digital FAB Statement")
-st.write("Convert your PDF statement into a clean, categorized, and math-audited Excel report in seconds.")
+# --- HTML (converting.html) KO MESSAGE BHEJNA ---
+def send_to_html(msg_type: str, payload: dict):
+    """
+    Streamlit Cloud app ko ek aur iframe ke andar chalata hai, is liye
+    sirf parent.parent par bhejna kaafi nahi. Yahan har ancestor window
+    (parent, parent.parent, ... top) ko message bheja jata hai.
+    """
+    data = json.dumps({"type": msg_type, "payload": payload}, ensure_ascii=False)
+    data = data.replace("</", "<\\/")
+    components.html(
+        f"""
+        <script>
+        (function() {{
+          const data = {data};
+          let w = window;
+          for (let i = 0; i < 6; i++) {{
+            try {{
+              if (w.parent && w.parent !== w) {{
+                w = w.parent;
+                w.postMessage(data, "*");
+              }} else {{
+                break;
+              }}
+            }} catch (e) {{
+              break;
+            }}
+          }}
+        }})();
+        </script>
+        """,
+        height=0,
+    )
 
-uploaded_pdf = st.file_uploader("Choose a FAB PDF file", type=["pdf"])
 
+# --- CSS: sirf uploader dikhao, baaki sab chhupao ---
+st.markdown(
+    """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap');
+
+:root{ --ink:#231812; }
+
+html, body, .stApp, button, input{
+  font-family:'Poppins', sans-serif !important;
+}
+.stApp{ background:transparent !important; color:var(--ink); }
+
+#MainMenu, footer, header,
+[data-testid="stToolbar"],
+[data-testid="stDecoration"],
+[data-testid="stStatusWidget"],
+[data-testid="stViewerBadge"],
+[class*="viewerBadge"],
+.stDeployButton{
+  display:none !important;
+}
+
+.block-container{
+  max-width:100% !important;
+  min-height:100vh !important;
+  padding:0 !important;
+  margin:0 !important;
+  display:flex !important;
+  align-items:center !important;
+  justify-content:center !important;
+}
+
+[data-testid="stFileUploader"]{ width:100% !important; }
+[data-testid="stFileUploader"] > label{ display:none !important; }
+
+[data-testid="stFileUploaderDropzone"]{
+  background:transparent !important;
+  border:none !important;
+  min-height:220px !important;
+  display:flex !important;
+  flex-direction:column !important;
+  align-items:center !important;
+  justify-content:center !important;
+  gap:10px !important;
+  text-align:center !important;
+}
+
+/* default file list aur spinner hide: animation/result HTML card mein chalta hai */
+[data-testid="stFileUploaderFile"],
+[data-testid="stSpinner"]{
+  display:none !important;
+}
+</style>
+""",
+    unsafe_allow_html=True,
+)
+
+# --- UPLOAD ---
+uploaded_pdf = st.file_uploader(
+    "Choose a FAB PDF file",
+    type=["pdf"],
+    label_visibility="collapsed",
+)
+
+# --- FILE AAYI -> ANIMATION -> PROCESS -> JSON ---
 if uploaded_pdf is not None:
+    send_to_html("SALAMUM_SHOW_ANIMATION", {"filename": uploaded_pdf.name})
+
     file_id = str(uuid.uuid4())[:8]
     temp_pdf = os.path.join("temp_files", f"{file_id}_{uploaded_pdf.name}")
     out_xlsx = os.path.join("temp_files", f"FAB_Clean_{file_id}.xlsx")
@@ -86,41 +128,44 @@ if uploaded_pdf is not None:
     with open(temp_pdf, "wb") as f:
         f.write(uploaded_pdf.getbuffer())
 
-    with st.spinner("Analyzing FAB statement & running balance audit..."):
-        result = process_fab_pdf(temp_pdf, out_xlsx, is_pro=False)
+    result = process_fab_pdf(temp_pdf, out_xlsx, is_pro=IS_PRO)
 
-    # Auto-delete uploaded PDF immediately for privacy
+    # Privacy: uploaded PDF foran delete
     if os.path.exists(temp_pdf):
         os.remove(temp_pdf)
 
     if result["status"] == "error":
-        st.error(f"⚠️ {result['message']}")
+        if os.path.exists(out_xlsx):
+            os.remove(out_xlsx)
+        send_to_html(
+            "SALAMUM_RESULT",
+            {"status": "error", "message": str(result.get("message", "Could not process PDF."))},
+        )
     else:
-        st.success(f"✅ Converted {result['processed_pages']} of {result['total_pages']} pages ({result['tx_count']} transactions found)!")
+        excel_b64 = ""
+        if os.path.exists(out_xlsx):
+            with open(out_xlsx, "rb") as f_excel:
+                excel_b64 = base64.b64encode(f_excel.read()).decode("utf-8")
+            os.remove(out_xlsx)
 
-        # Summary Metrics
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Account No", result["metadata"]["Account Number"])
-        c2.metric("Currency", result["metadata"]["Currency"])
-        c3.metric("Total Credits", f"{result['total_credit']:,.2f}")
-        c4.metric("Total Debits", f"{result['total_debit']:,.2f}")
+        meta = result.get("metadata", {})
+        account_no = str(meta.get("Account Number", "N/A"))
+        locked_pages = int(result.get("locked_pages", 0))
 
-        st.write("")
-
-        # Download Excel Button
-        with open(out_xlsx, "rb") as f_excel:
-            st.download_button(
-                label=f"📥 Download Clean Excel ({result['processed_pages']} Pages)",
-                data=f_excel,
-                file_name=f"FAB_Audit_{result['metadata']['Account Number']}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                type="primary",
-                use_container_width=True
-            )
-
-        # Locked Pages Hook
-        if result["locked_pages"] > 0:
-            st.warning(
-                f"🔒 **{result['locked_pages']} more pages are locked in Free Preview.** "
-                "Upgrade to Pro to unlock the complete statement."
-            )
+        send_to_html(
+            "SALAMUM_RESULT",
+            {
+                "status": "ok",
+                "filename": f"FAB_Audit_{account_no}.xlsx",
+                "excel_base64": excel_b64,
+                "account_no": account_no,
+                "currency": str(meta.get("Currency", "AED")),
+                "processed_pages": int(result.get("processed_pages", 0)),
+                "total_pages": int(result.get("total_pages", 0)),
+                "tx_count": int(result.get("tx_count", 0)),
+                "total_credit": float(result.get("total_credit", 0.0)),
+                "total_debit": float(result.get("total_debit", 0.0)),
+                "locked_pages": locked_pages,
+                "show_pro_button": (not IS_PRO) and locked_pages > 0,
+            },
+        )
