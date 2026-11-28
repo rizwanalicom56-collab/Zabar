@@ -1,4 +1,3 @@
-
 import os
 import json
 import uuid
@@ -155,7 +154,7 @@ html, body, .stApp, button, input{
 }
 [data-testid="stFileUploader"] > label{ display:none !important; }
 
-/* ===== PREMIUM DROPZONE ===== */
+/* ===== DROPZONE (simple dark style) ===== */
 [data-testid="stFileUploaderDropzone"]{
   background:transparent !important;
   border:none !important;
@@ -166,7 +165,7 @@ html, body, .stApp, button, input{
   flex-direction:column !important;
   align-items:center !important;
   justify-content:center !important;
-  gap:14px !important;
+  gap:10px !important;
   text-align:center !important;
   box-sizing:border-box !important;
 }
@@ -179,75 +178,63 @@ html, body, .stApp, button, input{
   align-items:center !important;
   justify-content:center !important;
   text-align:center !important;
-  gap:12px !important;
+  gap:6px !important;
   margin:0 auto !important;
 }
 
-/* Icon: dark rounded tile + gold ring + upload arrow */
 [data-testid="stFileUploaderDropzoneInstructions"]::before{
   content:"";
   display:block;
-  width:64px;
-  height:64px;
+  width:50px;
+  height:50px;
   margin:0 auto;
   background-color:var(--ink);
-  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='30' height='30' viewBox='0 0 24 24' fill='none' stroke='%23D4B483' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'/><polyline points='14 2 14 8 20 8'/><line x1='12' y1='18' x2='12' y2='12'/><polyline points='9 14.5 12 11.5 15 14.5'/></svg>");
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'/><polyline points='14 2 14 8 20 8'/><line x1='16' y1='13' x2='8' y2='13'/><line x1='16' y1='17' x2='8' y2='17'/></svg>");
   background-repeat:no-repeat;
   background-position:center;
-  border-radius:20px;
-  box-shadow:0 0 0 5px rgba(201,168,106,.18), 0 12px 26px rgba(35,24,18,.22);
+  border-radius:14px;
 }
 
-/* Title + subtitle */
 [data-testid="stFileUploaderDropzoneInstructions"]::after{
-  content:"Drop your FAB statement here\\A PDF only  •  or click below to browse";
+  content:"Drop your FAB PDF here\\A or click to select from your device";
   display:block;
   width:100%;
   text-align:center;
   white-space:pre-line;
-  font-size:12.5px;
-  color:var(--muted);
-  line-height:1.7;
+  font-size:13px;
+  color:#8a7a6e;
+  line-height:1.5;
   font-weight:400;
-  letter-spacing:.2px;
 }
 
-/* Gold gradient button */
 [data-testid="stFileUploaderDropzone"] button{
-  background:linear-gradient(135deg, #2c1e16, #231812) !important;
+  background:var(--ink) !important;
   color:#fff !important;
-  border:1px solid rgba(201,168,106,.55) !important;
+  border:none !important;
   border-radius:100px !important;
   padding:0 !important;
   width:100%;
   max-width:240px;
-  height:44px;
+  height:42px;
   margin:0 auto !important;
   display:flex !important;
   align-items:center !important;
   justify-content:center !important;
   font-size:0 !important;
   position:relative;
-  box-shadow:0 10px 22px rgba(35,24,18,.22);
-  transition:transform .2s ease, box-shadow .2s ease, background .2s ease;
+  transition:.25s;
 }
 [data-testid="stFileUploaderDropzone"] button *{ display:none !important; }
 [data-testid="stFileUploaderDropzone"] button::after{
   content:"Select PDF";
   font-size:13.5px;
   font-weight:600;
-  color:var(--gold-soft);
-  letter-spacing:.4px;
+  color:#fff;
+  letter-spacing:.2px;
   text-align:center;
 }
 [data-testid="stFileUploaderDropzone"] button:hover{
-  background:linear-gradient(135deg, #D4B483, #C9A86A) !important;
-  border-color:transparent !important;
-  transform:translateY(-1px);
-  box-shadow:0 14px 28px rgba(201,168,106,.38);
-}
-[data-testid="stFileUploaderDropzone"] button:hover::after{
-  color:#231812;
+  background:#3a2a20 !important;
 }
 
 /* Default file list + spinner hide: animation/result HTML card mein chalta hai */
