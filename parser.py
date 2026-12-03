@@ -9,6 +9,10 @@ from pypdf.errors import PdfReadError
 DEFAULT_CREDIT_X_THRESHOLD = 490.0
 ESPRESSO_HEX = "3E2723"
 
+def clean_fragment(s):
+    # FIX: ¨ þ Π □ checkbox wale chars hata do — yehi amount ko rok rahe thay
+    return s.replace("¨", "").replace("þ", "").replace("Π", "").replace("□", "").strip()
+
 def parse_french_amount(amt_str):
     cleaned = amt_str.replace(" ", "").replace("\xa0", "").replace("\u202f", "").replace(",", ".")
     return float(cleaned)
@@ -77,7 +81,7 @@ def extract_plain_lines(reader, pages_to_process):
     for page_idx in range(pages_to_process):
         raw_text = reader.pages[page_idx].extract_text() or ""
         for line in raw_text.splitlines():
-            clean = line.strip()
+            clean = clean_fragment(line)
             if clean:
                 all_lines.append([{"text": clean, "x": 20.0, "y": 0.0}])
     return all_lines
@@ -111,16 +115,20 @@ def is_ca_footer_or_header_noise(txt):
     return False
 
 def extract_amount_from_text(txt):
-    safe_txt = re.sub(r"(\b\d{2}/\d{2}|\b\d{2}[Hh]\d{2})\s+", r"\1 | ", txt)
-    match = re.search(r"(?:^|\s|\|)(\d{1,3}(?:[\s\xa0\u202f]\d{3})*,\d{2})\s*$", safe_txt)
+    # FIX 1: pehle ¨ waghera saaf karo, warna $ anchor fail hota hai
+    # FIX 2: (?<![\d/]) taake "31/12 126,20" me "12 126,20" ko 12126 na samjhe
+    safe_txt = clean_fragment(txt)
+    safe_txt = re.sub(r"(\b\d{2}/\d{2}|\b\d{2}[Hh]\d{2})\s+", r"\1 | ", safe_txt)
+    match = re.search(r"(?<![\d/])(\d{1,3}(?:[\s\xa0\u202f]\d{3})*,\d{2})\s*$", safe_txt)
     if not match:
-        return None, txt
+        return None, safe_txt
     amt_val = parse_french_amount(match.group(1))
     before_amt = safe_txt[:match.start()].replace(" | ", " ").strip()
     return amt_val, before_amt
 
 def infer_inline_tx_type(desc_text):
     d = re.sub(r"\s+", " ", desc_text.lower()).strip()
+    # Is PDF me: Virement Web = bheja hua = Debit, Virement De / CAF / Dgfip = aaya hua = Credit
     if any(k in d for k in ["virement web", "virement emis", "virement émis", "vir web", "vir emis", "vir émis"]):
         return "Debit"
     if any(k in d for k in ["virement de ", "virement recu", "virement reçu", "virement caf", "virement dgfip", "virement salaire", "virement cpam", "vir de ", "vir recu", "vir reçu", "remise cheque", "remise de chèque", "remise chèque", "avoir ", "remboursement"]):
@@ -128,7 +136,6 @@ def infer_inline_tx_type(desc_text):
     return "Debit"
 
 def resolve_tx_year(dd_mm, stmt_year):
-    # dd_mm ab "12/05" ya "12.05" dono ho sakta hai
     try:
         parts = re.split(r"[./]", dd_mm)
         month = int(parts[1])
@@ -140,11 +147,9 @@ def resolve_tx_year(dd_mm, stmt_year):
     return str(stmt_year)
 
 def normalize_date_sep(s):
-    # "12/05" -> "12.05" taake baaki code same rahe
     return re.sub(r"(\d{2})/(\d{2})", r"\1.\2", s)
 
 def parse_ca_transactions(all_lines, stmt_year, credit_x_threshold):
-    # FIX 1: / aur . dono accept karo, aur saal bhi ho to bhi chale
     tx_start_regex = re.compile(r"^(\d{2}[./]\d{2})(?:[./]\d{2,4})?\s+(\d{2}[./]\d{2})(?:[./]\d{2,4})?\s*(.*)$")
     transactions = []
     current_tx = None
@@ -152,7 +157,7 @@ def parse_ca_transactions(all_lines, stmt_year, credit_x_threshold):
     for row_items in all_lines:
         clean_parts = []
         for item in row_items:
-            t = item["text"].replace("¨", "").replace("þ", "").replace("Π", "").strip()
+            t = clean_fragment(item["text"])
             if t:
                 clean_parts.append((t, item["x"]))
         if not clean_parts:
@@ -189,7 +194,7 @@ def parse_ca_transactions(all_lines, stmt_year, credit_x_threshold):
             if amt_from_end is not None:
                 amount_val = amt_from_end
                 desc_text = text_before_amt
-                has_right_col_amt = any(x > credit_x_threshold and re.search(r"\d+,\d{2}$", t) for t, x in clean_parts)
+                has_right_col_amt = any(x > credit_x_threshold and re.search(r"\d+,\d{2}$", clean_fragment(t)) for t, x in clean_parts)
                 if has_right_col_amt:
                     tx_type = "Credit"
                 else:
