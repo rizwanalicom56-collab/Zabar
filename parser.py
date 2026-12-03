@@ -1,7 +1,6 @@
-# parser.py — Salamum | Crédit Agricole (France) — V2
-# Excel sirf openpyxl se banega, pandas use nahi hoga
+# parser.py — Salamum | Crédit Agricole (France) — V3
+# Fix: pypdf lines chipka deta hai, is liye lines pdfplumber se
 # Contract: process_fab_pdf(pdf_path, output_excel, is_pro=False)
-# App.py ko haath mat lagana
 
 import os
 import re
@@ -12,16 +11,12 @@ except ImportError:
     from PyPDF2 import PdfReader
 
 import pdfplumber
-
-# ============ OPENPYXL — EXCEL KA LOGIC YAHIN SE HAI ============
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
 
 ESPRESSO_HEX = "3E2723"
-GOLD_HEX = "C9A227"
 DEFAULT_CREDIT_X = 490.0
 
-# ================= HELPERS =================
 def clean_fragment(s):
     if not s:
         return ""
@@ -85,17 +80,41 @@ def is_noise_line(line):
         return True
     return False
 
-# ================= PARSER CORE =================
-def get_text_lines(pdf_path, pages_to_process):
+# ================= V3 CORE - LINES PDFPLUMBER SE =================
+def get_text_lines_v3(pdf_path, pages_to_process):
+    """
+    V2 me pypdf use ho raha tha jo lines chipka deta tha:
+    '30 Janvier 2026CREDIT AGRICOLE'
+    V3 me pdfplumber ki extract_text use hogi jo newline sahi deti hai.
+    """
     lines = []
-    reader = PdfReader(pdf_path)
-    for pi in range(min(pages_to_process, len(reader.pages))):
-        txt = reader.pages[pi].extract_text() or ""
-        for raw in txt.splitlines():
-            c = clean_fragment(raw)
-            if c:
-                lines.append(c)
+    with pdfplumber.open(pdf_path) as pdf:
+        for pi in range(min(pages_to_process, len(pdf.pages))):
+            # x_tolerance aur y_tolerance se line tootne se bachti hai
+            txt = pdf.pages[pi].extract_text(x_tolerance=2, y_tolerance=3) or ""
+            for raw in txt.splitlines():
+                c = clean_fragment(raw)
+                if c:
+                    lines.append(c)
     return lines
+
+def split_merged_lines(lines):
+    """
+    Agar phir bhi koi line chipki hui aaye, jaise:
+    '02.01 02.01 Carte ... 126,20 02.01 02.01 Carte ... 24,18'
+    To usko date pattern se kaat kar 2 alag lines bana do.
+    """
+    out = []
+    # Date se shuru hone wala pattern
+    date_start = re.compile(r"(?=\d{2}[./]\d{2}\s+\d{2}[./]\d{2}\s+)")
+    for line in lines:
+        parts = date_start.split(line)
+        # Pehla part khaali ho sakta hai agar line date se hi shuru hoti hai
+        for p in parts:
+            p = p.strip()
+            if p:
+                out.append(p)
+    return out
 
 def get_amount_x_map(pdf_path, pages_to_process):
     amt_map = {}
@@ -219,27 +238,15 @@ def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
     push()
     return txs
 
-# ================= OPENPYXL SE EXCEL BANANA =================
+# ================= OPENPYXL SE EXCEL =================
 def write_excel_with_openpyxl(output_excel, transactions, metadata):
-    """
-    YEHI WO JAGAH HAI JAHAN EXCEL BANTA HAI.
-    Sirf openpyxl use hota hai. pandas kahin nahi hai.
-    """
     out_dir = os.path.dirname(output_excel)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
-
-    # 1. Nayi Workbook banao - openpyxl
     wb = Workbook()
-
-    # 2. Pehli sheet - Opérations
     ws = wb.active
     ws.title = "Opérations"
-
-    # Header row - openpyxl se
     ws.append(["Date", "Value Date", "Description", "Debit", "Credit", "Category"])
-
-    # Header ka style - openpyxl styles
     header_fill = PatternFill(start_color=ESPRESSO_HEX, end_color=ESPRESSO_HEX, fill_type="solid")
     header_font = Font(color="FFFFFF", bold=True, size=11)
     thin_border = Border(
@@ -248,18 +255,14 @@ def write_excel_with_openpyxl(output_excel, transactions, metadata):
         top=Side(style="thin", color="F0E2C0"),
         bottom=Side(style="thin", color="F0E2C0"),
     )
-
     for cell in ws[1]:
         cell.fill = header_fill
         cell.font = header_font
         cell.alignment = Alignment(horizontal="center", vertical="center")
         cell.border = thin_border
-
-    # 3. Saari transactions likho - openpyxl append se
     total_debit = 0.0
     total_credit = 0.0
     cat_totals = {}
-
     for t in transactions:
         desc = re.sub(r"\s+", " ", t["Description"]).strip()
         desc = re.sub(r"^\d{2}[./]\d{2}\s+", "", desc)
@@ -272,17 +275,11 @@ def write_excel_with_openpyxl(output_excel, transactions, metadata):
             cat_totals[cat] = [0.0, 0.0]
         cat_totals[cat][0] += debit
         cat_totals[cat][1] += credit
-
-        # Ek row Excel me daalo
         ws.append([t["Date"], t["Value Date"], desc, debit, credit, cat])
-
-    # 4. Number format - openpyxl se, taake Excel me amount sahi dikhe
     for row in ws.iter_rows(min_row=2, max_row=ws.max_row, min_col=4, max_col=5):
         for cell in row:
             cell.number_format = '#,##0.00'
             cell.border = thin_border
-
-    # 5. Column width - openpyxl se
     ws.column_dimensions["A"].width = 14
     ws.column_dimensions["B"].width = 14
     ws.column_dimensions["C"].width = 55
@@ -292,8 +289,6 @@ def write_excel_with_openpyxl(output_excel, transactions, metadata):
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = f"A1:F{ws.max_row}"
     ws.sheet_properties.pageSetUpPr.fitToPage = True
-
-    # 6. Doosri sheet - Synthèse & Audit - openpyxl se
     ws2 = wb.create_sheet("Synthèse & Audit")
     ws2["A1"] = "CRÉDIT AGRICOLE - RAPPORT D'AUDIT"
     ws2["A1"].font = Font(size=14, bold=True, color=ESPRESSO_HEX)
@@ -320,10 +315,7 @@ def write_excel_with_openpyxl(output_excel, transactions, metadata):
     ws2.column_dimensions["A"].width = 35
     ws2.column_dimensions["B"].width = 18
     ws2.column_dimensions["C"].width = 18
-
-    # 7. File ko disk par save karo - openpyxl save
     wb.save(output_excel)
-
     return total_debit, total_credit
 
 # ================= MAIN =================
@@ -346,17 +338,19 @@ def process_fab_pdf(pdf_path, output_excel, is_pro=False):
         meta = extract_ca_metadata(first_text)
         pages_to_process = total_pages if is_pro else min(3, total_pages)
 
-        lines = get_text_lines(pdf_path, pages_to_process)
+        # V3 FIX: lines pdfplumber se, phir chipki lines ko date se kaato
+        raw_lines = get_text_lines_v3(pdf_path, pages_to_process)
+        lines = split_merged_lines(raw_lines)
         amt_x_map = get_amount_x_map(pdf_path, pages_to_process)
         credit_x = get_credit_threshold(pdf_path)
         txs = parse_transactions(lines, meta["Year"], amt_x_map, credit_x)
 
         if not txs:
-            return {"status": "error", "message": f"No transactions. DEBUG lines={len(lines)} sample={lines[:3]}"}
+            # Ab DEBUG me Carte wali lines bhi dikhengi taake pata chale line kaisi aayi
+            carte_lines = [l for l in lines if "Carte" in l or "Virement" in l or "Prlv" in l][:3]
+            return {"status": "error", "message": f"No transactions. DEBUG lines={len(lines)} carte_sample={carte_lines} first3={lines[:3]}"}
 
-        # Yahan openpyxl wala Excel banta hai
         td, tc = write_excel_with_openpyxl(output_excel, txs, meta)
-
         return {
             "status": "success",
             "message": "OK",
