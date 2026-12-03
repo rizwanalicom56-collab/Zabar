@@ -310,6 +310,17 @@ def process_fab_pdf(pdf_path, output_excel, is_pro=False):
                     "Category": categorize_fr(desc_clean),
                 })
 
+        print("\n========== PARSER DEBUG ==========")
+        print("Parser file:", __file__)
+        print("PDF pages:", total_pages)
+        print("Pages processing:", pages_to_process)
+        print("Extracted text length:", len(full_text))
+        print("Transaction blocks:", len(blocks))
+        print("Matched transactions:", len(transactions))
+        print("First 1000 extracted characters:")
+        print(repr(full_text[:1000]))
+        print("==================================\n")
+
         if not transactions:
             return {
                 "status": "error",
