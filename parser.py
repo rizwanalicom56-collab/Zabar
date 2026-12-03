@@ -75,9 +75,8 @@ def extract_sorted_lines(reader, pages_to_process):
 
         def visitor_body(text, cm, tm, font_dict, font_size):
             if text and text.strip():
-                # Combine tm and cm translation if needed across pypdf versions
-                x = float(tm[4]) + float(cm[4])
-                y = round(float(tm[5]) + float(cm[5]), 1)
+                x = float(tm[4])
+                y = round(float(tm[5]), 1)
                 page_items.append({"text": text.strip(), "x": x, "y": y})
 
         try:
@@ -101,17 +100,12 @@ def extract_sorted_lines(reader, pages_to_process):
             for y in sorted(lines_by_y.keys(), reverse=True):
                 row_items = sorted(lines_by_y[y], key=lambda i: i["x"])
                 all_lines.append(row_items)
-        else:
-            raw_text = page.extract_text() or ""
-            for line in raw_text.splitlines():
-                if line.strip():
-                    all_lines.append([{"text": line.strip(), "x": 20.0, "y": 0.0}])
 
     return all_lines
 
 
 def extract_plain_lines(reader, pages_to_process):
-    """Fallback plain-text line extractor when visitor coordinates behave differently."""
+    """Fallback plain-text line extractor when visitor coordinates differ across environments."""
     all_lines = []
     for page_idx in range(pages_to_process):
         raw_text = reader.pages[page_idx].extract_text() or ""
@@ -396,7 +390,7 @@ def process_fab_pdf(pdf_path, output_excel, is_pro=False):
         credit_x_threshold = detect_credit_x_threshold(all_lines)
         transactions = parse_ca_transactions(all_lines, metadata["Year"], credit_x_threshold)
 
-        # Fallback pass: plain-text extraction if pypdf coordinate matrix differed on cloud
+        # Fallback pass: plain-text extraction if visitor coordinates differ on cloud
         if not transactions:
             plain_lines = extract_plain_lines(reader, pages_to_process)
             transactions = parse_ca_transactions(plain_lines, metadata["Year"], credit_x_threshold)
