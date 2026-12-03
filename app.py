@@ -8,7 +8,7 @@ from parser import process_fab_pdf
 
 # --- PAGE CONFIG ---
 st.set_page_config(
-    page_title="Salamum | FAB Statement to Excel",
+    page_title="Salamum | Crédit Agricole Statement to Excel",
     page_icon="📊",
     layout="centered",
 )
@@ -49,8 +49,6 @@ def send_to_html(msg_type: str, payload: dict):
 
 
 # --- INSTANT UPLOAD ANIMATION HOOK ---
-# File select/drop hote hi (Streamlit ke upload khatam hone ka intezar kiye baghair)
-# HTML ko animation start karne ka message bhej deta hai.
 def install_upload_hook():
     components.html(
         """
@@ -79,7 +77,6 @@ def install_upload_hook():
             });
           }
 
-          // Purane handlers hata do (rerun / remount par duplicate na hon)
           if (pw.__salamumHandlers) {
             try {
               pd.removeEventListener("change", pw.__salamumHandlers.change, true);
@@ -124,7 +121,6 @@ html, body, .stApp, button, input{
 }
 .stApp{ background:transparent !important; color:var(--ink); }
 
-/* Streamlit branding hide */
 #MainMenu, footer, header,
 [data-testid="stToolbar"],
 [data-testid="stDecoration"],
@@ -154,7 +150,6 @@ html, body, .stApp, button, input{
 }
 [data-testid="stFileUploader"] > label{ display:none !important; }
 
-/* ===== DROPZONE (simple dark style) ===== */
 [data-testid="stFileUploaderDropzone"]{
   background:transparent !important;
   border:none !important;
@@ -196,7 +191,7 @@ html, body, .stApp, button, input{
 }
 
 [data-testid="stFileUploaderDropzoneInstructions"]::after{
-  content:"Drop your FAB PDF here\\A or click to select from your device";
+  content:"Drop your Crédit Agricole PDF here\\A or click to select from your device";
   display:block;
   width:100%;
   text-align:center;
@@ -237,7 +232,6 @@ html, body, .stApp, button, input{
   background:#3a2a20 !important;
 }
 
-/* Default file list + spinner hide: animation/result HTML card mein chalta hai */
 [data-testid="stFileUploaderFile"],
 [data-testid="stSpinner"]{
   display:none !important;
@@ -247,12 +241,11 @@ html, body, .stApp, button, input{
     unsafe_allow_html=True,
 )
 
-# Hook har run par install (handlers duplicate nahi hote)
 install_upload_hook()
 
 # --- UPLOAD ---
 uploaded_pdf = st.file_uploader(
-    "Choose a FAB PDF file",
+    "Choose a Crédit Agricole PDF file",
     type=["pdf"],
     label_visibility="collapsed",
 )
@@ -263,14 +256,13 @@ if uploaded_pdf is not None:
 
     file_id = str(uuid.uuid4())[:8]
     temp_pdf = os.path.join("temp_files", f"{file_id}_{uploaded_pdf.name}")
-    out_xlsx = os.path.join("temp_files", f"FAB_Clean_{file_id}.xlsx")
+    out_xlsx = os.path.join("temp_files", f"CA_Clean_{file_id}.xlsx")
 
     with open(temp_pdf, "wb") as f:
         f.write(uploaded_pdf.getbuffer())
 
     result = process_fab_pdf(temp_pdf, out_xlsx, is_pro=IS_PRO)
 
-    # Privacy: uploaded PDF foran delete
     if os.path.exists(temp_pdf):
         os.remove(temp_pdf)
 
@@ -296,10 +288,10 @@ if uploaded_pdf is not None:
             "SALAMUM_RESULT",
             {
                 "status": "ok",
-                "filename": f"FAB_Audit_{account_no}.xlsx",
+                "filename": f"Credit_Agricole_Audit_{account_no}.xlsx",
                 "excel_base64": excel_b64,
                 "account_no": account_no,
-                "currency": str(meta.get("Currency", "AED")),
+                "currency": str(meta.get("Currency", "EUR (€)")),
                 "processed_pages": int(result.get("processed_pages", 0)),
                 "total_pages": int(result.get("total_pages", 0)),
                 "tx_count": int(result.get("tx_count", 0)),
