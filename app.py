@@ -1,308 +1,320 @@
-import base64
-import json
-import os
-import uuid
+# app.py — Salamum | Crédit Agricole (France) -> Excel
+# Streamlit + Multi-User | Parser: parser.py -> process_fab_upload()
 import streamlit as st
 import streamlit.components.v1 as components
-from parser import process_fab_pdf
+import os
 
+from parser import process_fab_upload
+
+# ================= PAGE CONFIG =================
 st.set_page_config(
-    page_title="Salamum | Crédit Agricole Statement to Excel",
-    page_icon="📊",
+    page_title="Salamum — Crédit Agricole PDF to Excel",
+    page_icon="🏦",
     layout="centered",
+    initial_sidebar_state="collapsed",
 )
 
-TEMP_DIR = "temp_files"
-os.makedirs(TEMP_DIR, exist_ok=True)
+# ================= SESSION STATE (Multi-User safe) =================
+# Har user ka apna session_state hota hai — ek ka result dusre ko nahi dikhega
+if "result" not in st.session_state:
+    st.session_state.result = None
+if "file_name" not in st.session_state:
+    st.session_state.file_name = None
+if "is_pro" not in st.session_state:
+    st.session_state.is_pro = False
 
-IS_PRO = False
-
-
-def send_to_html(msg_type: str, payload: dict):
-    """Sends a JSON payload up to ancestor frames hosting the Streamlit embed."""
-    data = json.dumps({"type": msg_type, "payload": payload}, ensure_ascii=False).replace("</", "<\\/")
-    components.html(
-        f"""
-        <script>
-        (function() {{
-          const data = {data};
-          let w = window;
-          for (let i = 0; i < 6; i++) {{
-            try {{
-              if (w.parent && w.parent !== w) {{
-                w = w.parent;
-                w.postMessage(data, "*");
-              }} else {{
-                break;
-              }}
-            }} catch (e) {{
-              break;
-            }}
-          }}
-        }})();
-        </script>
-        """,
-        height=0,
-    )
-
-
-def install_upload_hook():
-    """Notifies the parent page immediately when a PDF file is chosen or dropped."""
-    components.html(
-        """
-        <script>
-        (function() {
-          let pd, pw;
-          try { pw = window.parent; pd = pw.document; } catch (e) { return; }
-
-          function broadcast(msg) {
-            let w = window;
-            for (let i = 0; i < 6; i++) {
-              try {
-                if (w.parent && w.parent !== w) {
-                  w = w.parent;
-                  w.postMessage(msg, "*");
-                } else {
-                  break;
-                }
-              } catch (e) {
-                break;
-              }
-            }
-          }
-
-          function announce(name) {
-            if (!name || !/\\.pdf$/i.test(name)) return;
-            broadcast({
-              type: "SALAMUM_SHOW_ANIMATION",
-              payload: { filename: name, phase: "upload" }
-            });
-          }
-
-          if (pw.__salamumHandlers) {
-            try {
-              pd.removeEventListener("change", pw.__salamumHandlers.change, true);
-              pd.removeEventListener("drop", pw.__salamumHandlers.drop, true);
-            } catch (e) {}
-          }
-
-          const onChange = function(e) {
-            const t = e.target;
-            if (t && t.type === "file" && t.files && t.files[0]) {
-              announce(t.files[0].name);
-            }
-          };
-
-          const onDrop = function(e) {
-            const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-            if (f) announce(f.name);
-          };
-
-          pd.addEventListener("change", onChange, true);
-          pd.addEventListener("drop", onDrop, true);
-          pw.__salamumHandlers = { change: onChange, drop: onDrop };
-        })();
-        </script>
-        """,
-        height=0,
-    )
-
-
-st.markdown(
-    """
+# ================= PREMIUM BROWN + GOLD DESIGN =================
+st.markdown("""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap');
 
-:root{
-  --ink:#231812;
-  --gold:#C9A86A;
-  --gold-soft:#D4B483;
-  --muted:#8a7a6e;
+* { font-family: 'Poppins', sans-serif !important; }
+
+/* Streamlit default branding chhupao */
+#MainMenu { visibility: hidden; }
+footer { visibility: hidden; }
+header { visibility: hidden; }
+.stDeployButton { display: none; }
+div[data-testid="stToolbar"] { visibility: hidden; }
+div[data-testid="stDecoration"] { display: none; }
+section[data-testid="stSidebar"] { display: none; }
+
+.stApp { background: #FFF8F0; }
+
+.announcement {
+    background: #3E2723;
+    color: #FFD98A;
+    text-align: center;
+    padding: 10px 14px;
+    border-radius: 0 0 14px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.3px;
+    margin: -60px -16px 0 -16px;
 }
+.announcement b { color: #FFFFFF; }
 
-html, body, .stApp, button, input{
-  font-family:'Poppins', sans-serif !important;
+.topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 4px 6px 4px;
 }
-.stApp{ background:transparent !important; color:var(--ink); }
-
-#MainMenu, footer, header,
-[data-testid="stToolbar"],
-[data-testid="stDecoration"],
-[data-testid="stStatusWidget"],
-[data-testid="stViewerBadge"],
-[class*="viewerBadge"],
-.stDeployButton{
-  display:none !important;
-}
-
-.block-container{
-  max-width:100% !important;
-  min-height:100vh !important;
-  padding:0 !important;
-  margin:0 !important;
-  display:flex !important;
-  align-items:center !important;
-  justify-content:center !important;
-}
-
-[data-testid="stVerticalBlock"],
-[data-testid="stElementContainer"],
-[data-testid="stFileUploader"]{
-  margin:0 !important;
-  padding:0 !important;
-  width:100% !important;
-}
-[data-testid="stFileUploader"] > label{ display:none !important; }
-
-[data-testid="stFileUploaderDropzone"]{
-  background:transparent !important;
-  border:none !important;
-  padding:14px 12px !important;
-  min-height:220px !important;
-  width:100% !important;
-  display:flex !important;
-  flex-direction:column !important;
-  align-items:center !important;
-  justify-content:center !important;
-  gap:10px !important;
-  text-align:center !important;
-  box-sizing:border-box !important;
+.logo { font-size: 26px; font-weight: 800; color: #3E2723; }
+.logo span { color: #C9A227; }
+.topbar .badge {
+    background: #FFF3D6;
+    color: #8A6D00;
+    border: 1px solid #F0D97A;
+    padding: 5px 12px;
+    border-radius: 20px;
+    font-size: 12px;
+    font-weight: 700;
 }
 
-[data-testid="stFileUploaderDropzoneInstructions"] > *{ display:none !important; }
-[data-testid="stFileUploaderDropzoneInstructions"]{
-  width:100% !important;
-  display:flex !important;
-  flex-direction:column !important;
-  align-items:center !important;
-  justify-content:center !important;
-  text-align:center !important;
-  gap:6px !important;
-  margin:0 auto !important;
+.hero { text-align: center; padding: 14px 8px 6px 8px; }
+.hero h1 { font-size: 28px; color: #3E2723; margin: 0; line-height: 1.25; }
+.hero h1 span { color: #C9A227; }
+.hero p { color: #6D5A52; font-size: 14px; margin: 10px 0 0 0; line-height: 1.6; }
+
+.trustbar {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin: 14px 0 4px 0;
+}
+.trustbar span {
+    background: white;
+    border: 1px solid #F0E2C0;
+    color: #3E2723;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 12px;
+    border-radius: 20px;
 }
 
-[data-testid="stFileUploaderDropzoneInstructions"]::before{
-  content:"";
-  display:block;
-  width:50px;
-  height:50px;
-  margin:0 auto;
-  background-color:var(--ink);
-  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'/><polyline points='14 2 14 8 20 8'/><line x1='16' y1='13' x2='8' y2='13'/><line x1='16' y1='17' x2='8' y2='17'/></svg>");
-  background-repeat:no-repeat;
-  background-position:center;
-  border-radius:14px;
+/* 440px fixed card — wahi purana Salamum flow */
+.convert-card {
+    width: 440px;
+    max-width: 100%;
+    margin: 18px auto 0 auto;
+    background: white;
+    border-radius: 20px;
+    padding: 22px;
+    box-shadow: 0 12px 40px rgba(62,39,35,0.12);
+    border: 1px solid #F0E2C0;
 }
 
-[data-testid="stFileUploaderDropzoneInstructions"]::after{
-  content:"Drop your Crédit Agricole PDF here\\A or click to select from your device";
-  display:block;
-  width:100%;
-  text-align:center;
-  white-space:pre-line;
-  font-size:13px;
-  color:#8a7a6e;
-  line-height:1.5;
-  font-weight:400;
+.upload-box {
+    border: 2px dashed #C9A227;
+    border-radius: 14px;
+    padding: 22px 14px;
+    text-align: center;
+    background: #FFFDF5;
+}
+.upload-box .icon { font-size: 34px; }
+.upload-box h3 { margin: 8px 0 4px 0; color: #3E2723; font-size: 17px; }
+.upload-box p { margin: 0; color: #8A7A72; font-size: 12.5px; }
+
+.grid2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    margin-top: 16px;
+}
+.mini-box {
+    background: #FFF8F0;
+    border: 1px solid #F0E2C0;
+    border-radius: 12px;
+    padding: 12px;
+}
+.mini-box small { color: #8A7A72; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; }
+.mini-box b { display: block; color: #3E2723; font-size: 15px; margin-top: 4px; word-break: break-word; }
+.mini-box.debit b { color: #C62828; }
+.mini-box.credit b { color: #2E7D32; }
+
+.found-text {
+    text-align: center;
+    color: #2E7D32;
+    font-weight: 700;
+    font-size: 15px;
+    margin: 10px 0 0 0;
 }
 
-[data-testid="stFileUploaderDropzone"] button{
-  background:var(--ink) !important;
-  color:#fff !important;
-  border:none !important;
-  border-radius:100px !important;
-  padding:0 !important;
-  width:100%;
-  max-width:240px;
-  height:42px;
-  margin:0 auto !important;
-  display:flex !important;
-  align-items:center !important;
-  justify-content:center !important;
-  font-size:0 !important;
-  position:relative;
-  transition:.25s;
+.gopro-card {
+    width: 440px;
+    max-width: 100%;
+    margin: 14px auto 0 auto;
+    background: #3E2723;
+    color: white;
+    border-radius: 18px;
+    padding: 20px;
+    text-align: center;
 }
-[data-testid="stFileUploaderDropzone"] button *{ display:none !important; }
-[data-testid="stFileUploaderDropzone"] button::after{
-  content:"Select PDF";
-  font-size:13.5px;
-  font-weight:600;
-  color:#fff;
-  letter-spacing:.2px;
-  text-align:center;
-}
-[data-testid="stFileUploaderDropzone"] button:hover{
-  background:#3a2a20 !important;
+.gopro-card h3 { margin: 0 0 6px 0; color: #FFD98A; font-size: 18px; }
+.gopro-card p { margin: 0 0 14px 0; font-size: 13px; color: #F5E6C8; line-height: 1.6; }
+.gopro-card .price { font-size: 26px; font-weight: 800; color: white; }
+.gopro-card .price small { font-size: 13px; color: #FFD98A; }
+
+.privacy {
+    text-align: center;
+    color: #8A7A72;
+    font-size: 12px;
+    margin-top: 16px;
+    line-height: 1.6;
 }
 
-[data-testid="stFileUploaderFile"],
-[data-testid="stSpinner"]{
-  display:none !important;
+div.stButton > button {
+    background: #3E2723 !important;
+    color: white !important;
+    border: none !important;
+    border-radius: 12px !important;
+    padding: 12px 20px !important;
+    font-weight: 700 !important;
+    width: 100% !important;
+}
+div.stButton > button:hover { background: #5D4037 !important; }
+
+div.stDownloadButton > button {
+    background: #C9A227 !important;
+    color: #3E2723 !important;
+    border: none !important;
+    border-radius: 12px !important;
+    padding: 12px 20px !important;
+    font-weight: 800 !important;
+    width: 100% !important;
 }
 </style>
-""",
-    unsafe_allow_html=True,
-)
+""", unsafe_allow_html=True)
 
-install_upload_hook()
+# ================= ANNOUNCEMENT + HEADER =================
+st.markdown('<div class="announcement">🔒 100% PRIVATE — File convert ke baad server se <b>auto-delete</b> ho jati hai</div>', unsafe_allow_html=True)
+st.markdown("""
+<div class="topbar">
+    <div class="logo">Salamum<span>.</span></div>
+    <div class="badge">🇫🇷 Crédit Agricole</div>
+</div>
+""", unsafe_allow_html=True)
 
-uploaded_pdf = st.file_uploader(
-    "Choose a Crédit Agricole PDF file",
+st.markdown("""
+<div class="hero">
+    <h1>Crédit Agricole Statement<br><span>Clean Excel me badlo</span></h1>
+    <p>Messy bank PDF upload karo — Salamum usko saaf-suthri Excel me badal dega.<br>Dates, descriptions, debit / credit aur categories ke saath.</p>
+</div>
+<div class="trustbar">
+    <span>✅ No Sign-up</span>
+    <span>⚡ 10 sec me result</span>
+    <span>🔒 Auto-Delete</span>
+</div>
+""", unsafe_allow_html=True)
+
+# ================= CONVERTING.HTML (agar hai to use karo) =================
+# Agar converting.html repo me hai to uska design dikhao, warna neeche wala Streamlit card chalega
+CONVERTING_PATH = os.path.join(os.path.dirname(__file__), "converting.html")
+has_converting_html = os.path.exists(CONVERTING_PATH)
+
+# ================= UPLOAD AREA =================
+st.markdown('<div class="convert-card">', unsafe_allow_html=True)
+st.markdown("""
+<div class="upload-box">
+    <div class="icon">📄</div>
+    <h3>Apna Crédit Agricole PDF yahan daalo</h3>
+    <p>Digital PDF hi chalega — photo / scanned PDF nahi</p>
+</div>
+""", unsafe_allow_html=True)
+
+uploaded = st.file_uploader(
+    "PDF choose karo",
     type=["pdf"],
     label_visibility="collapsed",
+    key="ca_uploader",
 )
 
-if uploaded_pdf is not None:
-    send_to_html("SALAMUM_SHOW_ANIMATION", {"filename": uploaded_pdf.name, "phase": "convert"})
+# Nayi file aayi to purana result clear karo (multi-user + multi-file safe)
+if uploaded is not None and uploaded.name != st.session_state.file_name:
+    st.session_state.result = None
+    st.session_state.file_name = uploaded.name
 
-    file_id = str(uuid.uuid4())[:8]
-    safe_name = os.path.basename(uploaded_pdf.name)
-    temp_pdf = os.path.join(TEMP_DIR, f"{file_id}_{safe_name}")
-    out_xlsx = os.path.join(TEMP_DIR, f"CA_Clean_{file_id}.xlsx")
+if uploaded is not None:
+    if st.button("🚀 Convert Karo", key="convert_btn", use_container_width=True):
+        with st.spinner("⏳ Tumhara statement padha ja raha hai..."):
+            # Multi-user: har user ki file alag UUID temp me jati hai, parser khud delete karta hai
+            result = process_fab_upload(uploaded, is_pro=st.session_state.is_pro)
+            st.session_state.result = result
 
-    try:
-        with open(temp_pdf, "wb") as f:
-            f.write(uploaded_pdf.getbuffer())
-
-        result = process_fab_pdf(temp_pdf, out_xlsx, is_pro=IS_PRO)
-
-        if result.get("status") == "error":
-            send_to_html(
-                "SALAMUM_RESULT",
-                {"status": "error", "message": str(result.get("message", "Could not process PDF."))},
-            )
+        if result["status"] != "success":
+            st.error(f"❌ {result['message']}")
         else:
-            excel_b64 = ""
-            if os.path.exists(out_xlsx):
-                with open(out_xlsx, "rb") as f_excel:
-                    excel_b64 = base64.b64encode(f_excel.read()).decode("utf-8")
+            st.rerun()
 
-            meta = result.get("metadata", {})
-            account_no = str(meta.get("Account Number", "N/A"))
-            locked_pages = int(result.get("locked_pages", 0))
+# ================= RESULT — 2x2 GRID + DOWNLOAD =================
+result = st.session_state.result
 
-            send_to_html(
-                "SALAMUM_RESULT",
-                {
-                    "status": "ok",
-                    "filename": f"Credit_Agricole_Audit_{account_no}.xlsx",
-                    "excel_base64": excel_b64,
-                    "account_no": account_no,
-                    "currency": str(meta.get("Currency", "EUR (€)")),
-                    "processed_pages": int(result.get("processed_pages", 0)),
-                    "total_pages": int(result.get("total_pages", 0)),
-                    "tx_count": int(result.get("tx_count", 0)),
-                    "total_credit": float(result.get("total_credit", 0.0)),
-                    "total_debit": float(result.get("total_debit", 0.0)),
-                    "locked_pages": locked_pages,
-                    "show_pro_button": (not IS_PRO) and locked_pages > 0,
-                },
-            )
-    finally:
-        for path in (temp_pdf, out_xlsx):
-            if os.path.exists(path):
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
+if result and result.get("status") == "success":
+    meta = result.get("metadata", {})
+    st.markdown(f'<p class="found-text">✅ {result["tx_count"]} transactions mil gayi!</p>', unsafe_allow_html=True)
+    st.markdown(f"""
+    <div class="grid2">
+        <div class="mini-box"><small>Account</small><b>{meta.get('Account Number', 'N/A')}</b></div>
+        <div class="mini-box"><small>Currency</small><b>{meta.get('Currency', 'EUR (€)')}</b></div>
+        <div class="mini-box debit"><small>Total Débit</small><b>{result['total_debit']:,.2f} €</b></div>
+        <div class="mini-box credit"><small>Total Crédit</small><b>{result['total_credit']:,.2f} €</b></div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    st.download_button(
+        "📥 Excel Download Karo",
+        data=result["excel_bytes"],
+        file_name="credit-agricole-salamum.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key="download_excel",
+        use_container_width=True,
+    )
+
+    # Transactions preview — Streamlit table
+    with st.expander(f"👀 Transactions dekho ({result['tx_count']})", expanded=False):
+        txs = result.get("transactions", [])
+        # Table ke liye saaf format
+        preview = []
+        for t in txs:
+            preview.append({
+                "Date": t["Date"],
+                "Description": t["Description"][:70],
+                "Débit": t["Amount"] if t["Type"] == "Debit" else 0,
+                "Crédit": t["Amount"] if t["Type"] == "Credit" else 0,
+            })
+        st.dataframe(preview, use_container_width=True, hide_index=True)
+
+    # FREE PLAN: sirf pehle 3 pages — baaki lock hai
+    if not st.session_state.is_pro and result.get("locked_pages", 0) > 0:
+        st.markdown(f"""
+        <div class="gopro-card">
+            <h3>⭐ Go Pro — Poora Statement Chahiye?</h3>
+            <p>Tumhare PDF me <b>{result['total_pages']} pages</b> hain.<br>
+            Free plan me sirf pehle <b>{result['processed_pages']} pages</b> convert hue.<br>
+            Baaki <b>{result['locked_pages']} pages</b> Pro me unlock honge.</p>
+            <div class="price">€4.99 <small>/ month</small></div>
+            <br>
+        </div>
+        """, unsafe_allow_html=True)
+        if st.button("⭐ Go Pro Unlock Karo", key="gopro_btn", use_container_width=True):
+            # Yahan apna Stripe / LemonSqueezy / Gumroad link daal dena
+            st.info("Pro checkout jald aa raha hai — abhi ke liye free plan use karo. (Yahan apna payment link lagana hai)")
+
+st.markdown('</div>', unsafe_allow_html=True)
+
+# ================= FOOTER =================
+st.markdown("""
+<div class="privacy">
+    🔒 <b>Privacy Guarantee:</b> Tumhari file convert ke baad server se <b>100% auto-delete</b> ho jati hai.<br>
+    Hum tumhara bank data store nahi karte.<br><br>
+    <b>Salamum</b> — Bank Statements, Clean Excel me.<br>
+    Sirf Crédit Agricole (France) supported hai.
+</div>
+""", unsafe_allow_html=True)
+
+# ================= CONVERTING.HTML PREVIEW (optional) =================
+# Agar tu converting.html ka alag design dekhna chahta hai to usko alag page pe rakhna,
+# is app.py me main flow upar wala hi chalega taake upload + parser kabhi na toote.
