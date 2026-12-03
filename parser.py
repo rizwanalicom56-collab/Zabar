@@ -1,9 +1,6 @@
-# parser.py — Salamum | Crédit Agricole (France) — V3 Final
-# Fix: pypdf lines chipka deta tha, is liye lines pdfplumber se
-# Fix: Ancien / Nouveau solde ko transaction mat samjho
-# Excel sirf openpyxl se banega, pandas nahi
+# parser.py — Salamum | Crédit Agricole (France) — V4 Final
+# Fix: Amount regex date ka 12 nahi khayega
 # Contract: process_fab_pdf(pdf_path, output_excel, is_pro=False)
-# App.py ko haath mat lagana
 
 import os
 import re
@@ -59,7 +56,6 @@ def is_noise_line(line):
     if not l:
         return True
     low = l.lower()
-    # SOLDE WALI LINES - YE TRANSACTION NAHI HAIN
     if "solde" in low:
         return True
     if "ancien" in low:
@@ -67,8 +63,6 @@ def is_noise_line(line):
     if "nouveau" in low:
         return True
     if "total des" in low:
-        return True
-    if "total des opérations" in low:
         return True
     if re.match(r"^\d{1,3}\s*$", l):
         return True
@@ -94,7 +88,6 @@ def is_noise_line(line):
         return True
     return False
 
-# ================= V3 CORE - LINES PDFPLUMBER SE =================
 def get_text_lines_v3(pdf_path, pages_to_process):
     lines = []
     with pdfplumber.open(pdf_path) as pdf:
@@ -152,7 +145,10 @@ def get_credit_threshold(pdf_path):
 def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
     tx_re = re.compile(r"^(\d{2}[./]\d{2})(?:[./]\d{2,4})?\s+(\d{2}[./]\d{2})(?:[./]\d{2,4})?\s*(.*)$")
     tx_single = re.compile(r"^(\d{2}[./]\d{2})(?:[./]\d{2,4})?\s+(.*)$")
-    amt_re = re.compile(r"(\d{1,3}(?:[\s\xa0\u202f]\d{3})*,\d{2})\s*$")
+    # ★★★ FINAL FIX YAHIN HAI ★★★
+    # (?<![\d/]) ka matlab: amount ke pehle digit ya / nahi hona chahiye
+    # Taake 31/12 ka 12 amount me na ghus jaye
+    amt_re = re.compile(r"(?<![\d/])(\d{1,3}(?:[\s\xa0\u202f]\d{3})*,\d{2})\s*$")
     txs = []
     cur = None
 
@@ -168,7 +164,6 @@ def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
 
     def push():
         nonlocal cur
-        # Solde wali description ko kabhi transaction mat banao
         if cur and cur["Amount"] > 0:
             dl = cur["Description"].lower()
             if "solde" not in dl and "ancien" not in dl and "nouveau" not in dl and "total" not in dl:
@@ -187,8 +182,6 @@ def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
 
     for line in lines:
         if is_noise_line(line):
-            # Agar solde wali line aaye to chalta hua cur bhi phenk do
-            # Taake uska amount agli transaction me na jur jaye
             if "solde" in line.lower() or "ancien" in line.lower() or "nouveau" in line.lower() or "total" in line.lower():
                 cur = None
             continue
@@ -246,7 +239,6 @@ def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
     push()
     return txs
 
-# ================= OPENPYXL SE EXCEL =================
 def write_excel_with_openpyxl(output_excel, transactions, metadata):
     out_dir = os.path.dirname(output_excel)
     if out_dir:
@@ -326,7 +318,6 @@ def write_excel_with_openpyxl(output_excel, transactions, metadata):
     wb.save(output_excel)
     return total_debit, total_credit
 
-# ================= MAIN =================
 def process_fab_pdf(pdf_path, output_excel, is_pro=False):
     try:
         if not os.path.exists(pdf_path):
