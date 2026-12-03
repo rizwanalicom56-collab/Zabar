@@ -1,5 +1,5 @@
-# parser.py — Salamum | Crédit Agricole (France) — V6 Final
-# Fix: Page header 40079 transaction se chipak gaya tha, usko kaato
+# parser.py — Salamum | Crédit Agricole (France) — V7 Recovery
+# Fix: Agar main loop se koi tx chhoot jaye to recovery usko wapas layegi
 # Contract: process_fab_pdf(pdf_path, output_excel, is_pro=False)
 
 import os
@@ -182,14 +182,10 @@ def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
             if "solde" in line.lower() or "ancien" in line.lower() or "nouveau" in line.lower() or "total" in line.lower():
                 cur = None
             continue
-
-        # ★★★ V6 FIX ★★★
-        # Page header chipak gaya ho to kaat do:
-        # '40079 29.01 29.01 Virement Web Mme Boye...' -> '29.01 29.01 Virement...'
+        # Header chipka ho to kaat do
         m_header = re.search(r"(\d{2}[./]\d{2}\s+\d{2}[./]\d{2}\s+)", line)
         if m_header and not re.match(r"^\d{2}[./]\d{2}\s+", line):
             line = line[m_header.start():].strip()
-
         low = line.lower()
         if "total des opérations" in low or "ancien solde" in low or "nouveau solde" in low:
             push()
@@ -242,6 +238,59 @@ def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
             "Type": typ,
         }
     push()
+
+    # ★★★ RECOVERY PASS ★★★
+    # Agar koi line main loop se chhoot gayi, jaise '40079 29.01 29.01 Virement Web Mme Boye 300,00'
+    # To usko yahan se dobara pakro. Date kahin bhi ho, dhoond lo.
+    seen = set()
+    for t in txs:
+        seen.add((t["Date"], round(t["Amount"], 2), t["Description"][:25].lower().strip()))
+    for line in lines:
+        if is_noise_line(line):
+            continue
+        # Date kahin bhi ho, search se pakro, match se nahi
+        m = re.search(r"(\d{2}[./]\d{2})\s+(\d{2}[./]\d{2})\s+(.*)", line)
+        if not m:
+            continue
+        op, val, rest = m.group(1), m.group(2), m.group(3).strip()
+        am = amt_re.search(rest)
+        if not am:
+            continue
+        try:
+            amt_val = parse_french_amount(am.group(1))
+        except Exception:
+            continue
+        if amt_val <= 0:
+            continue
+        desc = rest[:am.start(1)].strip()
+        dl = desc.lower()
+        if "solde" in dl or "ancien" in dl or "nouveau" in dl or "total" in dl:
+            continue
+        # Agar ye Date + Amount + Description pehle se hai to skip, warna add karo
+        key = (f"{op.replace('/', '.')}.{resolve(op)}", round(amt_val, 2), desc[:25].lower().strip())
+        if key in seen:
+            continue
+        # Sirf wahi add karo jo bilkul pakka transaction lag raha hai
+        # Taake header wali nakli line add na ho jaye
+        if len(desc) < 5:
+            continue
+        seen.add(key)
+        txs.append({
+            "Date": f"{op.replace('/', '.')}.{resolve(op)}",
+            "Value Date": f"{val.replace('/', '.')}.{resolve(val)}",
+            "Description": desc,
+            "Amount": amt_val,
+            "Type": decide_type(desc, am.group(1)),
+        })
+
+    # Date ke hisaab se sort kar do taake Excel me order sahi rahe
+    def sort_key(t):
+        try:
+            d, mth, y = t["Date"].split(".")
+            return (int(y), int(mth), int(d))
+        except Exception:
+            return (0, 0, 0)
+    txs = sorted(txs, key=sort_key)
     return txs
 
 def write_excel_with_openpyxl(output_excel, transactions, metadata):
