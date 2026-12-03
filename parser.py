@@ -1,4 +1,3 @@
-
 import os
 import re
 from openpyxl import load_workbook
@@ -248,6 +247,14 @@ def process_fab_pdf(pdf_path, output_excel, is_pro=False):
                 "",
                 " ".join(cleaned_lines)
             ).strip()
+
+            # Remove the next page's repeated table header
+            merged = re.split(
+                r"Date\s+op[ée]\.",
+                merged,
+                maxsplit=1,
+                flags=re.IGNORECASE
+            )[0].strip()
 
             match = row_regex.match(merged)
 
