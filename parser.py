@@ -1,6 +1,9 @@
-# parser.py — Salamum | Crédit Agricole (France) — V3
-# Fix: pypdf lines chipka deta hai, is liye lines pdfplumber se
+# parser.py — Salamum | Crédit Agricole (France) — V3 Final
+# Fix: pypdf lines chipka deta tha, is liye lines pdfplumber se
+# Fix: Ancien / Nouveau solde ko transaction mat samjho
+# Excel sirf openpyxl se banega, pandas nahi
 # Contract: process_fab_pdf(pdf_path, output_excel, is_pro=False)
+# App.py ko haath mat lagana
 
 import os
 import re
@@ -56,6 +59,7 @@ def is_noise_line(line):
     if not l:
         return True
     low = l.lower()
+    # SOLDE WALI LINES - YE TRANSACTION NAHI HAIN
     if "solde" in low:
         return True
     if "ancien" in low:
@@ -63,6 +67,8 @@ def is_noise_line(line):
     if "nouveau" in low:
         return True
     if "total des" in low:
+        return True
+    if "total des opérations" in low:
         return True
     if re.match(r"^\d{1,3}\s*$", l):
         return True
@@ -90,15 +96,9 @@ def is_noise_line(line):
 
 # ================= V3 CORE - LINES PDFPLUMBER SE =================
 def get_text_lines_v3(pdf_path, pages_to_process):
-    """
-    V2 me pypdf use ho raha tha jo lines chipka deta tha:
-    '30 Janvier 2026CREDIT AGRICOLE'
-    V3 me pdfplumber ki extract_text use hogi jo newline sahi deti hai.
-    """
     lines = []
     with pdfplumber.open(pdf_path) as pdf:
         for pi in range(min(pages_to_process, len(pdf.pages))):
-            # x_tolerance aur y_tolerance se line tootne se bachti hai
             txt = pdf.pages[pi].extract_text(x_tolerance=2, y_tolerance=3) or ""
             for raw in txt.splitlines():
                 c = clean_fragment(raw)
@@ -107,17 +107,10 @@ def get_text_lines_v3(pdf_path, pages_to_process):
     return lines
 
 def split_merged_lines(lines):
-    """
-    Agar phir bhi koi line chipki hui aaye, jaise:
-    '02.01 02.01 Carte ... 126,20 02.01 02.01 Carte ... 24,18'
-    To usko date pattern se kaat kar 2 alag lines bana do.
-    """
     out = []
-    # Date se shuru hone wala pattern
     date_start = re.compile(r"(?=\d{2}[./]\d{2}\s+\d{2}[./]\d{2}\s+)")
     for line in lines:
         parts = date_start.split(line)
-        # Pehla part khaali ho sakta hai agar line date se hi shuru hoti hai
         for p in parts:
             p = p.strip()
             if p:
@@ -175,8 +168,11 @@ def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
 
     def push():
         nonlocal cur
+        # Solde wali description ko kabhi transaction mat banao
         if cur and cur["Amount"] > 0:
-            txs.append(cur)
+            dl = cur["Description"].lower()
+            if "solde" not in dl and "ancien" not in dl and "nouveau" not in dl and "total" not in dl:
+                txs.append(cur)
         cur = None
 
     def decide_type(desc, amt_str):
@@ -191,6 +187,10 @@ def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
 
     for line in lines:
         if is_noise_line(line):
+            # Agar solde wali line aaye to chalta hua cur bhi phenk do
+            # Taake uska amount agli transaction me na jur jaye
+            if "solde" in line.lower() or "ancien" in line.lower() or "nouveau" in line.lower() or "total" in line.lower():
+                cur = None
             continue
         low = line.lower()
         if "total des opérations" in low or "ancien solde" in low or "nouveau solde" in low:
@@ -345,19 +345,14 @@ def process_fab_pdf(pdf_path, output_excel, is_pro=False):
             return {"status": "error", "message": "Unsupported Bank! Only Crédit Agricole (France)."}
         meta = extract_ca_metadata(first_text)
         pages_to_process = total_pages if is_pro else min(3, total_pages)
-
-        # V3 FIX: lines pdfplumber se, phir chipki lines ko date se kaato
         raw_lines = get_text_lines_v3(pdf_path, pages_to_process)
         lines = split_merged_lines(raw_lines)
         amt_x_map = get_amount_x_map(pdf_path, pages_to_process)
         credit_x = get_credit_threshold(pdf_path)
         txs = parse_transactions(lines, meta["Year"], amt_x_map, credit_x)
-
         if not txs:
-            # Ab DEBUG me Carte wali lines bhi dikhengi taake pata chale line kaisi aayi
             carte_lines = [l for l in lines if "Carte" in l or "Virement" in l or "Prlv" in l][:3]
             return {"status": "error", "message": f"No transactions. DEBUG lines={len(lines)} carte_sample={carte_lines} first3={lines[:3]}"}
-
         td, tc = write_excel_with_openpyxl(output_excel, txs, meta)
         return {
             "status": "success",
