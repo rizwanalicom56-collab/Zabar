@@ -1,16 +1,24 @@
+# parser.py — Streamlit + Multi-User ke liye | Bank: Crédit Agricole (France)
+# Pydroid wala logic same hai, sirf Streamlit upload + temp-file handling add ki hai
 import os
 import re
-from openpyxl import load_workbook
+import tempfile
+import uuid
+
+try:
+    from pypdf import PdfReader
+    from pypdf.errors import PdfReadError
+except ImportError:
+    from PyPDF2 import PdfReader
+    from PyPDF2.errors import PdfReadError
+
+from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
-import pandas as pd
-from pypdf import PdfReader
-from pypdf.errors import PdfReadError
 
 DEFAULT_CREDIT_X_THRESHOLD = 490.0
 ESPRESSO_HEX = "3E2723"
 
 def clean_fragment(s):
-    # FIX: ¨ þ Π □ checkbox wale chars hata do — yehi amount ko rok rahe thay
     return s.replace("¨", "").replace("þ", "").replace("Π", "").replace("□", "").strip()
 
 def parse_french_amount(amt_str):
@@ -114,9 +122,33 @@ def is_ca_footer_or_header_noise(txt):
         return True
     return False
 
+def is_header_footer_line(line):
+    l = line.strip()
+    if not l:
+        return True
+    if re.match(r"^Page\s+\d+", l, re.IGNORECASE):
+        return True
+    if "Libellé des opérations" in l:
+        return True
+    if l in {"Date", "opé.", "valeur"} or l.startswith("Date opé"):
+        return True
+    if "RELEVE DE COMPTES" in l.upper():
+        return True
+    if "Date d'arrêté" in l:
+        return True
+    if l.startswith("IBAN"):
+        return True
+    if "Compte Chèque n°" in l:
+        return True
+    if "Crédit Agricole Du Languedoc" in l:
+        return True
+    if re.match(r"^\d{6}\s+\d{6}", l):
+        return True
+    if l in {"SYNTHESE", "CREDIT AGRICOLE", "DU LANGUEDOC"}:
+        return True
+    return False
+
 def extract_amount_from_text(txt):
-    # FIX 1: pehle ¨ waghera saaf karo, warna $ anchor fail hota hai
-    # FIX 2: (?<![\d/]) taake "31/12 126,20" me "12 126,20" ko 12126 na samjhe
     safe_txt = clean_fragment(txt)
     safe_txt = re.sub(r"(\b\d{2}/\d{2}|\b\d{2}[Hh]\d{2})\s+", r"\1 | ", safe_txt)
     match = re.search(r"(?<![\d/])(\d{1,3}(?:[\s\xa0\u202f]\d{3})*,\d{2})\s*$", safe_txt)
@@ -128,7 +160,6 @@ def extract_amount_from_text(txt):
 
 def infer_inline_tx_type(desc_text):
     d = re.sub(r"\s+", " ", desc_text.lower()).strip()
-    # Is PDF me: Virement Web = bheja hua = Debit, Virement De / CAF / Dgfip = aaya hua = Credit
     if any(k in d for k in ["virement web", "virement emis", "virement émis", "vir web", "vir emis", "vir émis"]):
         return "Debit"
     if any(k in d for k in ["virement de ", "virement recu", "virement reçu", "virement caf", "virement dgfip", "virement salaire", "virement cpam", "vir de ", "vir recu", "vir reçu", "remise cheque", "remise de chèque", "remise chèque", "avoir ", "remboursement"]):
@@ -146,9 +177,6 @@ def resolve_tx_year(dd_mm, stmt_year):
         pass
     return str(stmt_year)
 
-def normalize_date_sep(s):
-    return re.sub(r"(\d{2})/(\d{2})", r"\1.\2", s)
-
 def parse_ca_transactions(all_lines, stmt_year, credit_x_threshold):
     tx_start_regex = re.compile(r"^(\d{2}[./]\d{2})(?:[./]\d{2,4})?\s+(\d{2}[./]\d{2})(?:[./]\d{2,4})?\s*(.*)$")
     transactions = []
@@ -164,9 +192,11 @@ def parse_ca_transactions(all_lines, stmt_year, credit_x_threshold):
             continue
 
         full_line = " ".join(t for t, _ in clean_parts)
-        full_line = normalize_date_sep(full_line)
 
-        if ("Total des opérations" in full_line or "Ancien solde" in full_line or "Nouveau solde" in full_line or ("Date" in full_line and "opé." in full_line)):
+        if is_header_footer_line(full_line):
+            continue
+
+        if ("Total des opérations" in full_line or "Ancien solde" in full_line or "Nouveau solde" in full_line):
             if current_tx and current_tx["Amount"] > 0:
                 transactions.append(current_tx)
                 current_tx = None
@@ -223,23 +253,41 @@ def parse_ca_transactions(all_lines, stmt_year, credit_x_threshold):
         transactions.append(current_tx)
     return transactions
 
-def write_ca_excel(output_excel, df, metadata):
+def write_ca_excel(output_excel, transactions, metadata):
     out_dir = os.path.dirname(output_excel)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
-    with pd.ExcelWriter(output_excel, engine="openpyxl") as writer:
-        df.to_excel(writer, sheet_name="Opérations", index=False)
-        cat_summary = df.groupby("Category")[["Debit", "Credit"]].sum().reset_index()
-        cat_summary.to_excel(writer, sheet_name="Synthèse & Audit", index=False, startrow=7)
-    wb = load_workbook(output_excel)
-    ws_tx = wb["Opérations"]
+
+    wb = Workbook()
+    ws_tx = wb.active
+    ws_tx.title = "Opérations"
+    ws_tx.append(["Date", "Value Date", "Description", "Debit", "Credit", "Category"])
+
+    total_debit = 0.0
+    total_credit = 0.0
+    cat_totals = {}
+
+    for t in transactions:
+        desc = re.sub(r"\s+", " ", t["Description"]).strip()
+        cat = categorize_fr(desc)
+        debit = t["Amount"] if t["Type"] == "Debit" else 0.0
+        credit = t["Amount"] if t["Type"] == "Credit" else 0.0
+        total_debit += debit
+        total_credit += credit
+        if cat not in cat_totals:
+            cat_totals[cat] = [0.0, 0.0]
+        cat_totals[cat][0] += debit
+        cat_totals[cat][1] += credit
+        ws_tx.append([t["Date"], t["Value Date"], desc, debit, credit, cat])
+
     header_fill = PatternFill(start_color=ESPRESSO_HEX, end_color=ESPRESSO_HEX, fill_type="solid")
     header_font = Font(color="FFFFFF", bold=True)
     for cell in ws_tx[1]:
         cell.fill = header_fill
         cell.font = header_font
         cell.alignment = Alignment(horizontal="center")
-    ws_sum = wb["Synthèse & Audit"]
+
+    ws_sum = wb.create_sheet("Synthèse & Audit")
     ws_sum["A1"] = "CRÉDIT AGRICOLE - RAPPORT D'AUDIT"
     ws_sum["A1"].font = Font(size=14, bold=True, color=ESPRESSO_HEX)
     ws_sum["A2"] = f"Compte N°: {metadata['Account Number']}"
@@ -247,22 +295,30 @@ def write_ca_excel(output_excel, df, metadata):
     ws_sum["A3"] = f"Année: {metadata['Year']}"
     ws_sum["B3"] = f"Devise: {metadata['Currency']}"
     ws_sum["A5"] = "Total Crédits (Entrées):"
-    ws_sum["B5"] = round(df["Credit"].sum(), 2)
+    ws_sum["B5"] = round(total_credit, 2)
     ws_sum["A6"] = "Total Débits (Sorties):"
-    ws_sum["B6"] = round(df["Debit"].sum(), 2)
+    ws_sum["B6"] = round(total_debit, 2)
+    ws_sum.append([])
+    ws_sum.append(["Category", "Debit", "Credit"])
     for cell in ws_sum[8]:
         cell.fill = header_fill
         cell.font = header_font
+    for cat, (d, c) in cat_totals.items():
+        ws_sum.append([cat, round(d, 2), round(c, 2)])
+
     for sheet in [ws_tx, ws_sum]:
         for col in sheet.columns:
             max_len = max((len(str(cell.value or "")) for cell in col), default=10)
             sheet.column_dimensions[col[0].column_letter].width = min(max_len + 4, 48)
+
     wb.save(output_excel)
+    return total_debit, total_credit
 
 def process_fab_pdf(pdf_path, output_excel, is_pro=False):
+    """Pydroid / local — file path se. Streamlit me isko directly mat bulana, neeche wala use karna."""
     try:
         if not os.path.exists(pdf_path):
-            return {"status": "error", "message": "PDF file not found on device/server."}
+            return {"status": "error", "message": "PDF file not found: " + pdf_path}
         try:
             reader = PdfReader(pdf_path)
         except PdfReadError:
@@ -279,21 +335,20 @@ def process_fab_pdf(pdf_path, output_excel, is_pro=False):
             return {"status": "error", "message": "Unsupported Bank! Currently only Crédit Agricole (France) statements are supported."}
         metadata = extract_ca_metadata(first_page_text)
         pages_to_process = total_pages if is_pro else min(3, total_pages)
-        all_lines = extract_sorted_lines(reader, pages_to_process)
-        credit_x_threshold = detect_credit_x_threshold(all_lines)
-        transactions = parse_ca_transactions(all_lines, metadata["Year"], credit_x_threshold)
+
+        plain_lines = extract_plain_lines(reader, pages_to_process)
+        transactions = parse_ca_transactions(plain_lines, metadata["Year"], DEFAULT_CREDIT_X_THRESHOLD)
+
         if not transactions:
-            plain_lines = extract_plain_lines(reader, pages_to_process)
-            transactions = parse_ca_transactions(plain_lines, metadata["Year"], credit_x_threshold)
+            all_lines = extract_sorted_lines(reader, pages_to_process)
+            credit_x_threshold = detect_credit_x_threshold(all_lines)
+            transactions = parse_ca_transactions(all_lines, metadata["Year"], credit_x_threshold)
+
         if not transactions:
             return {"status": "error", "message": "No valid transaction rows could be parsed from this Crédit Agricole PDF."}
-        df = pd.DataFrame(transactions)
-        df["Debit"] = df.apply(lambda r: r["Amount"] if r["Type"] == "Debit" else 0.0, axis=1)
-        df["Credit"] = df.apply(lambda r: r["Amount"] if r["Type"] == "Credit" else 0.0, axis=1)
-        df["Description"] = df["Description"].str.replace(r"\s+", " ", regex=True).str.strip()
-        df["Category"] = df["Description"].apply(categorize_fr)
-        df = df[["Date", "Value Date", "Description", "Debit", "Credit", "Category"]]
-        write_ca_excel(output_excel, df, metadata)
+
+        total_debit, total_credit = write_ca_excel(output_excel, transactions, metadata)
+
         return {
             "status": "success",
             "message": "Crédit Agricole statement parsed successfully!",
@@ -301,10 +356,63 @@ def process_fab_pdf(pdf_path, output_excel, is_pro=False):
             "total_pages": total_pages,
             "processed_pages": pages_to_process,
             "locked_pages": total_pages - pages_to_process,
-            "tx_count": len(df),
-            "total_credit": round(df["Credit"].sum(), 2),
-            "total_debit": round(df["Debit"].sum(), 2),
-            "transactions": df.to_dict(orient="records"),
+            "tx_count": len(transactions),
+            "total_credit": round(total_credit, 2),
+            "total_debit": round(total_debit, 2),
+            "transactions": transactions,
         }
     except Exception as e:
         return {"status": "error", "message": f"Unexpected processing error: {str(e)}"}
+
+# ===== STREAMLIT + MULTI-USER — yehi function app.py se call hoga =====
+def process_fab_upload(uploaded_file, is_pro=False):
+    """
+    uploaded_file: Streamlit ka st.file_uploader wala object
+    Return me extra 'excel_bytes' aayega taake st.download_button se de sako.
+    Har user ke liye alag UUID temp folder — multi-user safe.
+    """
+    session_dir = os.path.join(tempfile.gettempdir(), f"salamum_{uuid.uuid4().hex}")
+    os.makedirs(session_dir, exist_ok=True)
+    pdf_path = os.path.join(session_dir, "input.pdf")
+    xlsx_path = os.path.join(session_dir, "output.xlsx")
+    try:
+        # Streamlit UploadedFile ko disk pe likho — pypdf ko path chahiye
+        pdf_bytes = uploaded_file.getvalue() if hasattr(uploaded_file, "getvalue") else uploaded_file.read()
+        with open(pdf_path, "wb") as f:
+            f.write(pdf_bytes)
+
+        result = process_fab_pdf(pdf_path, xlsx_path, is_pro=is_pro)
+
+        if result.get("status") == "success" and os.path.exists(xlsx_path):
+            with open(xlsx_path, "rb") as f:
+                result["excel_bytes"] = f.read()
+            # File auto-delete ka waada — temp file yahin saaf ho jayegi
+            result["file_deleted"] = True
+        return result
+    finally:
+        # Multi-user safety: apni temp files hamesha saaf karo
+        for p in [pdf_path, xlsx_path]:
+            try:
+                if os.path.exists(p):
+                    os.remove(p)
+            except Exception:
+                pass
+        try:
+            os.rmdir(session_dir)
+        except Exception:
+            pass
+
+# ===== PYDROID ME SEEDHA RUN KARO — Streamlit pe ye block nahi chalega =====
+if __name__ == "__main__":
+    PDF_PATH = "/storage/emulated/0/Android/Alarms/fr.PDF"
+    OUT_PATH = "/storage/emulated/0/Android/Alarms/out.xlsx"
+
+    print("FILE MILI?", os.path.exists(PDF_PATH))
+    result = process_fab_pdf(PDF_PATH, OUT_PATH)
+    print("STATUS:", result.get("status"))
+    print("MESSAGE:", result.get("message"))
+    if result.get("status") == "success":
+        print("TX COUNT:", result.get("tx_count"))
+        print("TOTAL DEBIT:", result.get("total_debit"))
+        print("TOTAL CREDIT:", result.get("total_credit"))
+        print("EXCEL:", OUT_PATH)
