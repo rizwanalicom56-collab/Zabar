@@ -1,5 +1,5 @@
-# parser.py — Salamum | Crédit Agricole (France) — V5 Final
-# Fix: 18H15 ka 15 amount me nahi ghusega, 31/12 ka 12 bhi nahi
+# parser.py — Salamum | Crédit Agricole (France) — V6 Final
+# Fix: Page header 40079 transaction se chipak gaya tha, usko kaato
 # Contract: process_fab_pdf(pdf_path, output_excel, is_pro=False)
 
 import os
@@ -145,10 +145,6 @@ def get_credit_threshold(pdf_path):
 def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
     tx_re = re.compile(r"^(\d{2}[./]\d{2})(?:[./]\d{2,4})?\s+(\d{2}[./]\d{2})(?:[./]\d{2,4})?\s*(.*)$")
     tx_single = re.compile(r"^(\d{2}[./]\d{2})(?:[./]\d{2,4})?\s+(.*)$")
-    # ★★★ V5 FIX ★★★
-    # Amount ke pehle sirf space ya line start hona chahiye
-    # 18H15 ka 15, 31/12 ka 12 ab amount me nahi ghusega
-    # Group 1 = amount, is liye am.start(1) use karna hai
     amt_re = re.compile(r"(?:^|\s)(\d{1,3}(?:[\s\xa0\u202f]\d{3})*,\d{2})\s*$")
     txs = []
     cur = None
@@ -186,6 +182,14 @@ def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
             if "solde" in line.lower() or "ancien" in line.lower() or "nouveau" in line.lower() or "total" in line.lower():
                 cur = None
             continue
+
+        # ★★★ V6 FIX ★★★
+        # Page header chipak gaya ho to kaat do:
+        # '40079 29.01 29.01 Virement Web Mme Boye...' -> '29.01 29.01 Virement...'
+        m_header = re.search(r"(\d{2}[./]\d{2}\s+\d{2}[./]\d{2}\s+)", line)
+        if m_header and not re.match(r"^\d{2}[./]\d{2}\s+", line):
+            line = line[m_header.start():].strip()
+
         low = line.lower()
         if "total des opérations" in low or "ancien solde" in low or "nouveau solde" in low:
             push()
