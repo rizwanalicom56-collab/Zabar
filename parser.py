@@ -1,5 +1,5 @@
-# parser.py — Salamum | Crédit Agricole (France) — V4 Final
-# Fix: Amount regex date ka 12 nahi khayega
+# parser.py — Salamum | Crédit Agricole (France) — V5 Final
+# Fix: 18H15 ka 15 amount me nahi ghusega, 31/12 ka 12 bhi nahi
 # Contract: process_fab_pdf(pdf_path, output_excel, is_pro=False)
 
 import os
@@ -145,10 +145,11 @@ def get_credit_threshold(pdf_path):
 def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
     tx_re = re.compile(r"^(\d{2}[./]\d{2})(?:[./]\d{2,4})?\s+(\d{2}[./]\d{2})(?:[./]\d{2,4})?\s*(.*)$")
     tx_single = re.compile(r"^(\d{2}[./]\d{2})(?:[./]\d{2,4})?\s+(.*)$")
-    # ★★★ FINAL FIX YAHIN HAI ★★★
-    # (?<![\d/]) ka matlab: amount ke pehle digit ya / nahi hona chahiye
-    # Taake 31/12 ka 12 amount me na ghus jaye
-    amt_re = re.compile(r"(?<![\d/])(\d{1,3}(?:[\s\xa0\u202f]\d{3})*,\d{2})\s*$")
+    # ★★★ V5 FIX ★★★
+    # Amount ke pehle sirf space ya line start hona chahiye
+    # 18H15 ka 15, 31/12 ka 12 ab amount me nahi ghusega
+    # Group 1 = amount, is liye am.start(1) use karna hai
+    amt_re = re.compile(r"(?:^|\s)(\d{1,3}(?:[\s\xa0\u202f]\d{3})*,\d{2})\s*$")
     txs = []
     cur = None
 
@@ -205,7 +206,7 @@ def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
                         if am:
                             try:
                                 cur["Amount"] = parse_french_amount(am.group(1))
-                                before = line[:am.start()].strip()
+                                before = line[:am.start(1)].strip()
                                 if before:
                                     cur["Description"] += " " + before
                                 cur["Type"] = decide_type(cur["Description"], am.group(1))
@@ -227,7 +228,7 @@ def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
                 amt_val = parse_french_amount(amt_str)
             except Exception:
                 amt_val = 0.0
-            desc = rest[:am.start()].strip()
+            desc = rest[:am.start(1)].strip()
             typ = decide_type(desc, amt_str)
         cur = {
             "Date": f"{op.replace('/', '.')}.{resolve(op)}",
