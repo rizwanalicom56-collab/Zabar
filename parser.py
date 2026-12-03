@@ -6,37 +6,70 @@ import pandas as pd
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
-CREDIT_X_THRESHOLD = 490.0
+DEFAULT_CREDIT_X_THRESHOLD = 490.0
 ESPRESSO_HEX = "3E2723"
+
+MONTH_MAP = {
+    "janvier": "01",
+    "fevrier": "02",
+    "février": "02",
+    "mars": "03",
+    "avril": "04",
+    "mai": "05",
+    "juin": "06",
+    "juillet": "07",
+    "aout": "08",
+    "août": "08",
+    "septembre": "09",
+    "octobre": "10",
+    "novembre": "11",
+    "decembre": "12",
+    "décembre": "12",
+}
 
 
 def parse_french_amount(amt_str):
-    """Converts '1 656,33' or '126,20' to float 1656.33 / 126.20"""
+    """Converts French formatted amounts like '1 656,33' or '126,20' to float."""
     cleaned = amt_str.replace(" ", "").replace("\xa0", "").replace(",", ".")
     return float(cleaned)
 
 
 def categorize_fr(desc):
-    """Auto-categorizes Crédit Agricole transaction descriptions in French/English."""
-    d = desc.lower()
-    if "carte " in d:
+    """Auto-categorizes Crédit Agricole transaction descriptions for any user."""
+    d = re.sub(r"\s+", " ", desc.lower()).strip()
+    if "carte" in d:
         return "Paiement Carte (POS)"
-    if "virement" in d or "vir " in d:
+    if "virement" in d or re.search(r"\bvir\b", d):
         return "Virements (Transfers)"
     if "prlv" in d or "prelevement" in d or "prélèvement" in d:
         return "Prélèvements (Direct Debit)"
-    if "frais" in d or "cotis" in d or "intérets" in d or "interets" in d or "intérêts" in d:
+    if (
+        "frais" in d
+        or "cotis" in d
+        or "interet" in d
+        or "intéret" in d
+        or "intérêt" in d
+        or "intérêts" in d
+    ):
         return "Frais Bancaires & Cotisations"
-    if "ret dab" in d or "retrait" in d:
+    if "ret dab" in d or "retrait" in d or "dab " in d:
         return "Retrait Espèces (ATM)"
     return "Autres Opérations"
 
 
 def extract_ca_metadata(first_page_text):
-    """Extracts account metadata from the first page of a Crédit Agricole statement."""
+    """Extracts account metadata dynamically for any Crédit Agricole statement."""
     iban_match = re.search(r"IBAN\s*:\s*([A-Z0-9\s]{15,34})", first_page_text)
-    acc_match = re.search(r"Compte\s+Ch[èe]que\s+n°\s*(\d+)", first_page_text, re.IGNORECASE)
-    year_match = re.search(r"Date\s+d'arrêté\s*:\s*\d+\s+[A-Za-zéû]+\s+(\d{4})", first_page_text)
+    acc_match = re.search(
+        r"Compte\s+(?:Ch[èe]que|D[ée]p[ôo]t)\s+n°\s*(\d+)",
+        first_page_text,
+        re.IGNORECASE,
+    )
+    year_match = re.search(
+        r"Date\s+d'arrêté\s*:\s*\d{1,2}\s+[A-Za-zéûôàè]+\s+(\d{4})",
+        first_page_text,
+        re.IGNORECASE,
+    )
 
     stmt_year = year_match.group(1) if year_match else "2026"
     iban_clean = re.sub(r"\s+", " ", iban_match.group(1)).strip() if iban_match else "N/A"
@@ -51,7 +84,7 @@ def extract_ca_metadata(first_page_text):
 
 
 def extract_sorted_lines(reader, pages_to_process):
-    """Extracts PDF text fragments and groups them into top-to-bottom, left-to-right rows."""
+    """Extracts PDF text fragments with coordinates and groups them into clean rows."""
     all_lines = []
 
     for page_idx in range(pages_to_process):
@@ -85,75 +118,176 @@ def extract_sorted_lines(reader, pages_to_process):
     return all_lines
 
 
+def detect_credit_x_threshold(all_lines):
+    """Dynamically estimates Credit column X threshold from header/amount positions if available."""
+    debit_xs = []
+    credit_xs = []
+
+    for row_items in all_lines:
+        for item in row_items:
+            txt = item["text"].strip().lower()
+            if txt == "débit" or txt == "debit":
+                debit_xs.append(item["x"])
+            elif txt == "crédit" or txt == "credit":
+                credit_xs.append(item["x"])
+
+    if debit_xs and credit_xs:
+        avg_debit = sum(debit_xs) / len(debit_xs)
+        avg_credit = sum(credit_xs) / len(credit_xs)
+        if avg_credit > avg_debit + 20:
+            return (avg_debit + avg_credit) / 2.0
+
+    return DEFAULT_CREDIT_X_THRESHOLD
+
+
 def is_ca_footer_or_header_noise(txt):
-    """Filters out recurring Crédit Agricole page headers/footers without hardcoding client names."""
-    if not txt:
+    """Filters out recurring statement headers/footers generically for any user/branch."""
+    if not txt or txt in {"¨", "þ", "Π"}:
         return True
     if re.match(r"^Page\s+\d+(\s*/\s*\d+)?$", txt, re.IGNORECASE):
+        return True
+    if re.match(r"^Compte\s+(?:Ch[èe]que|D[ée]p[ôo]t)\s+n°\s*\d+\s*(\(suite\))?$", txt, re.IGNORECASE):
         return True
     if txt.lower().startswith("crédit agricole") or txt.lower().startswith("credit agricole"):
         return True
     return False
 
 
-def parse_ca_transactions(all_lines, stmt_year):
-    """Parses Crédit Agricole transactions using DD.MM dates and X-coordinates for Debit/Credit."""
-    tx_start_regex = re.compile(r"^(\d{2}\.\d{2})\s+(\d{2}\.\d{2})$")
-    amt_regex = re.compile(r"^(\d{1,3}(?:[\s\xa0]\d{3})*,\d{2})$")
+def extract_amount_from_text(txt):
+    """Safely extracts trailing French amount without merging preceding DD/MM or HHhMM digits."""
+    safe_txt = re.sub(r"(\b\d{2}/\d{2}|\b\d{2}[Hh]\d{2})\s+", r"\1 | ", txt)
+    match = re.search(r"(?:^|\s|\|)(\d{1,3}(?:[\s\xa0]\d{3})*,\d{2})\s*$", safe_txt)
+    if not match:
+        return None, txt
+    amt_str = match.group(1)
+    amt_val = parse_french_amount(amt_str)
+    before_amt = safe_txt[: match.start()].replace(" | ", " ").strip()
+    return amt_val, before_amt
 
+
+def infer_inline_tx_type(desc_text):
+    """Determines Debit vs Credit when a row is extracted as a single left-aligned string."""
+    d = re.sub(r"\s+", " ", desc_text.lower()).strip()
+
+    # Outgoing transfers take priority over incoming markers if both appear
+    if any(k in d for k in ["virement web", "virement emis", "virement émis", "vir web", "vir emis", "vir émis"]):
+        return "Debit"
+
+    if any(
+        k in d
+        for k in [
+            "virement de ",
+            "virement recu",
+            "virement reçu",
+            "vir de ",
+            "vir recu",
+            "vir reçu",
+            "remise cheque",
+            "remise de chèque",
+            "remise chèque",
+            "avoir ",
+            "remboursement",
+        ]
+    ):
+        return "Credit"
+
+    return "Debit"
+
+
+def resolve_tx_year(dd_mm, stmt_year):
+    """Handles cross-year statements (e.g., Dec transactions on a Jan statement)."""
+    try:
+        month = int(dd_mm.split(".")[1])
+        year_int = int(stmt_year)
+        if month == 12 and year_int > 1900:
+            # If statement year is Jan/early year and tx month is Dec, likely previous year
+            return str(year_int - 1)
+    except Exception:
+        pass
+    return str(stmt_year)
+
+
+def parse_ca_transactions(all_lines, stmt_year, credit_x_threshold):
+    """Parses Crédit Agricole transactions across any user's statement."""
+    tx_start_regex = re.compile(r"^(\d{2}\.\d{2})\s+(\d{2}\.\d{2})\s*(.*)$")
     transactions = []
     current_tx = None
 
     for row_items in all_lines:
-        line_str = " ".join(i["text"] for i in row_items)
+        clean_parts = []
+        for item in row_items:
+            t = item["text"].replace("¨", "").replace("þ", "").replace("Π", "").strip()
+            if t:
+                clean_parts.append((t, item["x"]))
 
-        if "Total des opérations" in line_str or "Ancien solde" in line_str or "Date opé." in line_str:
+        if not clean_parts:
+            continue
+
+        full_line = " ".join(t for t, _ in clean_parts)
+
+        if (
+            "Total des opérations" in full_line
+            or "Ancien solde" in full_line
+            or "Nouveau solde" in full_line
+            or ("Date" in full_line and "opé." in full_line)
+        ):
             if current_tx and current_tx["Amount"] > 0:
                 transactions.append(current_tx)
                 current_tx = None
             continue
 
-        first_two = " ".join(i["text"] for i in row_items[:2]) if len(row_items) >= 2 else ""
-        date_match = tx_start_regex.match(first_two)
+        date_match = tx_start_regex.match(full_line)
 
         if date_match:
             if current_tx and current_tx["Amount"] > 0:
                 transactions.append(current_tx)
 
-            op_date = f"{date_match.group(1)}.{stmt_year}"
-            val_date = f"{date_match.group(2)}.{stmt_year}"
-            desc_parts = []
+            op_ddmm = date_match.group(1)
+            val_ddmm = date_match.group(2)
+            op_year = resolve_tx_year(op_ddmm, stmt_year)
+            val_year = resolve_tx_year(val_ddmm, stmt_year)
+
+            op_date = f"{op_ddmm}.{op_year}"
+            val_date = f"{val_ddmm}.{val_year}"
+            rest_text = date_match.group(3).strip()
+
             amount_val = 0.0
             tx_type = "Debit"
+            desc_text = rest_text
 
-            for item in row_items[2:]:
-                txt = item["text"].replace("¨", "").strip()
-                if not txt:
-                    continue
-                if amt_regex.match(txt):
-                    amount_val = parse_french_amount(txt)
-                    tx_type = "Credit" if item["x"] > CREDIT_X_THRESHOLD else "Debit"
+            amt_from_end, text_before_amt = extract_amount_from_text(rest_text)
+            if amt_from_end is not None:
+                amount_val = amt_from_end
+                desc_text = text_before_amt
+                has_right_col_amt = any(
+                    x > credit_x_threshold and re.search(r"\d+,\d{2}$", t) for t, x in clean_parts
+                )
+                if has_right_col_amt:
+                    tx_type = "Credit"
                 else:
-                    desc_parts.append(txt)
+                    tx_type = infer_inline_tx_type(desc_text)
 
             current_tx = {
                 "Date": op_date,
                 "Value Date": val_date,
-                "Description": " ".join(desc_parts),
+                "Description": desc_text,
                 "Amount": amount_val,
                 "Type": tx_type,
             }
 
         elif current_tx is not None:
-            for item in row_items:
-                txt = item["text"].replace("¨", "").strip()
-                if is_ca_footer_or_header_noise(txt):
+            for t, x in clean_parts:
+                if is_ca_footer_or_header_noise(t):
                     continue
-                if amt_regex.match(txt) and current_tx["Amount"] == 0.0:
-                    current_tx["Amount"] = parse_french_amount(txt)
-                    current_tx["Type"] = "Credit" if item["x"] > CREDIT_X_THRESHOLD else "Debit"
-                else:
-                    current_tx["Description"] += " " + txt
+                if current_tx["Amount"] == 0.0:
+                    amt_val, before_amt = extract_amount_from_text(t)
+                    if amt_val is not None:
+                        current_tx["Amount"] = amt_val
+                        current_tx["Type"] = "Credit" if x > credit_x_threshold else "Debit"
+                        if before_amt:
+                            current_tx["Description"] += " " + before_amt
+                        continue
+                current_tx["Description"] += " " + t
 
     if current_tx and current_tx["Amount"] > 0:
         transactions.append(current_tx)
@@ -163,6 +297,10 @@ def parse_ca_transactions(all_lines, stmt_year):
 
 def write_ca_excel(output_excel, df, metadata):
     """Exports parsed transactions and audit summary to a styled Excel workbook."""
+    out_dir = os.path.dirname(output_excel)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+
     with pd.ExcelWriter(output_excel, engine="openpyxl") as writer:
         df.to_excel(writer, sheet_name="Opérations", index=False)
         cat_summary = df.groupby("Category")[["Debit", "Credit"]].sum().reset_index()
@@ -206,12 +344,12 @@ def write_ca_excel(output_excel, df, metadata):
 
 def process_fab_pdf(pdf_path, output_excel, is_pro=False):
     """
-    Crédit Agricole (France) Digital PDF Statement Parser.
+    General Crédit Agricole (France) Digital PDF Statement Parser for multi-user apps.
     Kept function name compatible with app.py.
     """
     try:
         if not os.path.exists(pdf_path):
-            return {"status": "error", "message": "PDF file not found on server."}
+            return {"status": "error", "message": "PDF file not found on device/server."}
 
         try:
             reader = PdfReader(pdf_path)
@@ -244,7 +382,8 @@ def process_fab_pdf(pdf_path, output_excel, is_pro=False):
         metadata = extract_ca_metadata(first_page_text)
         pages_to_process = total_pages if is_pro else min(3, total_pages)
         all_lines = extract_sorted_lines(reader, pages_to_process)
-        transactions = parse_ca_transactions(all_lines, metadata["Year"])
+        credit_x_threshold = detect_credit_x_threshold(all_lines)
+        transactions = parse_ca_transactions(all_lines, metadata["Year"], credit_x_threshold)
 
         if not transactions:
             return {
@@ -275,4 +414,13 @@ def process_fab_pdf(pdf_path, output_excel, is_pro=False):
 
     except Exception as e:
         return {"status": "error", "message": f"Unexpected processing error: {str(e)}"}
-        
+
+
+if __name__ == "__main__":
+    # Pydroid 3 local test path (in app.py / backend, pass each user's uploaded pdf & unique output path)
+    pdf_path = "/sdcard/Alarms/fr.PDF"
+    output_excel = "/sdcard/Alarms/ca_output.xlsx"
+
+    res = process_fab_pdf(pdf_path, output_excel, is_pro=True)
+    for key, val in res.items():
+        print(f"{key}: {val}")
