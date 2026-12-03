@@ -9,24 +9,6 @@ from pypdf.errors import PdfReadError
 DEFAULT_CREDIT_X_THRESHOLD = 490.0
 ESPRESSO_HEX = "3E2723"
 
-MONTH_MAP = {
-    "janvier": "01",
-    "fevrier": "02",
-    "février": "02",
-    "mars": "03",
-    "avril": "04",
-    "mai": "05",
-    "juin": "06",
-    "juillet": "07",
-    "aout": "08",
-    "août": "08",
-    "septembre": "09",
-    "octobre": "10",
-    "novembre": "11",
-    "decembre": "12",
-    "décembre": "12",
-}
-
 
 def parse_french_amount(amt_str):
     """Converts French formatted amounts like '1 656,33' or '126,20' to float."""
@@ -93,42 +75,64 @@ def extract_sorted_lines(reader, pages_to_process):
 
         def visitor_body(text, cm, tm, font_dict, font_size):
             if text and text.strip():
-                x = tm[4]
-                y = round(tm[5], 1)
+                # Combine tm and cm translation if needed across pypdf versions
+                x = float(tm[4]) + float(cm[4])
+                y = round(float(tm[5]) + float(cm[5]), 1)
                 page_items.append({"text": text.strip(), "x": x, "y": y})
 
-        page.extract_text(visitor_text=visitor_body)
+        try:
+            page.extract_text(visitor_text=visitor_body)
+        except Exception:
+            page_items = []
 
-        lines_by_y = {}
-        for item in page_items:
-            matched_y = None
-            for existing_y in lines_by_y:
-                if abs(existing_y - item["y"]) <= 2.5:
-                    matched_y = existing_y
-                    break
-            if matched_y is None:
-                lines_by_y[item["y"]] = []
-                matched_y = item["y"]
-            lines_by_y[matched_y].append(item)
+        if page_items:
+            lines_by_y = {}
+            for item in page_items:
+                matched_y = None
+                for existing_y in lines_by_y:
+                    if abs(existing_y - item["y"]) <= 3.0:
+                        matched_y = existing_y
+                        break
+                if matched_y is None:
+                    lines_by_y[item["y"]] = []
+                    matched_y = item["y"]
+                lines_by_y[matched_y].append(item)
 
-        for y in sorted(lines_by_y.keys(), reverse=True):
-            row_items = sorted(lines_by_y[y], key=lambda i: i["x"])
-            all_lines.append(row_items)
+            for y in sorted(lines_by_y.keys(), reverse=True):
+                row_items = sorted(lines_by_y[y], key=lambda i: i["x"])
+                all_lines.append(row_items)
+        else:
+            raw_text = page.extract_text() or ""
+            for line in raw_text.splitlines():
+                if line.strip():
+                    all_lines.append([{"text": line.strip(), "x": 20.0, "y": 0.0}])
 
     return all_lines
 
 
+def extract_plain_lines(reader, pages_to_process):
+    """Fallback plain-text line extractor when visitor coordinates behave differently."""
+    all_lines = []
+    for page_idx in range(pages_to_process):
+        raw_text = reader.pages[page_idx].extract_text() or ""
+        for line in raw_text.splitlines():
+            clean = line.strip()
+            if clean:
+                all_lines.append([{"text": clean, "x": 20.0, "y": 0.0}])
+    return all_lines
+
+
 def detect_credit_x_threshold(all_lines):
-    """Dynamically estimates Credit column X threshold from header/amount positions if available."""
+    """Dynamically estimates Credit column X threshold from header positions."""
     debit_xs = []
     credit_xs = []
 
     for row_items in all_lines:
         for item in row_items:
             txt = item["text"].strip().lower()
-            if txt == "débit" or txt == "debit":
+            if txt in {"débit", "debit"}:
                 debit_xs.append(item["x"])
-            elif txt == "crédit" or txt == "credit":
+            elif txt in {"crédit", "credit"}:
                 credit_xs.append(item["x"])
 
     if debit_xs and credit_xs:
@@ -169,7 +173,6 @@ def infer_inline_tx_type(desc_text):
     """Determines Debit vs Credit when a row is extracted as a single left-aligned string."""
     d = re.sub(r"\s+", " ", desc_text.lower()).strip()
 
-    # Outgoing transfers take priority over incoming markers if both appear
     if any(k in d for k in ["virement web", "virement emis", "virement émis", "vir web", "vir emis", "vir émis"]):
         return "Debit"
 
@@ -179,6 +182,10 @@ def infer_inline_tx_type(desc_text):
             "virement de ",
             "virement recu",
             "virement reçu",
+            "virement caf",
+            "virement dgfip",
+            "virement salaire",
+            "virement cpam",
             "vir de ",
             "vir recu",
             "vir reçu",
@@ -200,7 +207,6 @@ def resolve_tx_year(dd_mm, stmt_year):
         month = int(dd_mm.split(".")[1])
         year_int = int(stmt_year)
         if month == 12 and year_int > 1900:
-            # If statement year is Jan/early year and tx month is Dec, likely previous year
             return str(year_int - 1)
     except Exception:
         pass
@@ -283,7 +289,10 @@ def parse_ca_transactions(all_lines, stmt_year, credit_x_threshold):
                     amt_val, before_amt = extract_amount_from_text(t)
                     if amt_val is not None:
                         current_tx["Amount"] = amt_val
-                        current_tx["Type"] = "Credit" if x > credit_x_threshold else "Debit"
+                        if x > credit_x_threshold:
+                            current_tx["Type"] = "Credit"
+                        else:
+                            current_tx["Type"] = infer_inline_tx_type(current_tx["Description"] + " " + before_amt)
                         if before_amt:
                             current_tx["Description"] += " " + before_amt
                         continue
@@ -381,9 +390,16 @@ def process_fab_pdf(pdf_path, output_excel, is_pro=False):
 
         metadata = extract_ca_metadata(first_page_text)
         pages_to_process = total_pages if is_pro else min(3, total_pages)
+
+        # Primary pass: coordinate-aware line extraction
         all_lines = extract_sorted_lines(reader, pages_to_process)
         credit_x_threshold = detect_credit_x_threshold(all_lines)
         transactions = parse_ca_transactions(all_lines, metadata["Year"], credit_x_threshold)
+
+        # Fallback pass: plain-text extraction if pypdf coordinate matrix differed on cloud
+        if not transactions:
+            plain_lines = extract_plain_lines(reader, pages_to_process)
+            transactions = parse_ca_transactions(plain_lines, metadata["Year"], credit_x_threshold)
 
         if not transactions:
             return {
@@ -410,17 +426,8 @@ def process_fab_pdf(pdf_path, output_excel, is_pro=False):
             "tx_count": len(df),
             "total_credit": round(df["Credit"].sum(), 2),
             "total_debit": round(df["Debit"].sum(), 2),
+            "transactions": df.to_dict(orient="records"),
         }
 
     except Exception as e:
         return {"status": "error", "message": f"Unexpected processing error: {str(e)}"}
-
-
-if __name__ == "__main__":
-    # Pydroid 3 local test path (in app.py / backend, pass each user's uploaded pdf & unique output path)
-    pdf_path = "/sdcard/Alarms/fr.PDF"
-    output_excel = "/sdcard/Alarms/ca_output.xlsx"
-
-    res = process_fab_pdf(pdf_path, output_excel, is_pro=True)
-    for key, val in res.items():
-        print(f"{key}: {val}")
