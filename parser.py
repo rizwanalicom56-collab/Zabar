@@ -6,11 +6,210 @@ import pandas as pd
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
+CREDIT_X_THRESHOLD = 490.0
+ESPRESSO_HEX = "3E2723"
+
+
+def parse_french_amount(amt_str):
+    """Converts '1 656,33' or '126,20' to float 1656.33 / 126.20"""
+    cleaned = amt_str.replace(" ", "").replace("\xa0", "").replace(",", ".")
+    return float(cleaned)
+
+
+def categorize_fr(desc):
+    """Auto-categorizes Crédit Agricole transaction descriptions in French/English."""
+    d = desc.lower()
+    if "carte " in d:
+        return "Paiement Carte (POS)"
+    if "virement" in d or "vir " in d:
+        return "Virements (Transfers)"
+    if "prlv" in d or "prelevement" in d or "prélèvement" in d:
+        return "Prélèvements (Direct Debit)"
+    if "frais" in d or "cotis" in d or "intérets" in d or "interets" in d or "intérêts" in d:
+        return "Frais Bancaires & Cotisations"
+    if "ret dab" in d or "retrait" in d:
+        return "Retrait Espèces (ATM)"
+    return "Autres Opérations"
+
+
+def extract_ca_metadata(first_page_text):
+    """Extracts account metadata from the first page of a Crédit Agricole statement."""
+    iban_match = re.search(r"IBAN\s*:\s*([A-Z0-9\s]{15,34})", first_page_text)
+    acc_match = re.search(r"Compte\s+Ch[èe]que\s+n°\s*(\d+)", first_page_text, re.IGNORECASE)
+    year_match = re.search(r"Date\s+d'arrêté\s*:\s*\d+\s+[A-Za-zéû]+\s+(\d{4})", first_page_text)
+
+    stmt_year = year_match.group(1) if year_match else "2026"
+    iban_clean = re.sub(r"\s+", " ", iban_match.group(1)).strip() if iban_match else "N/A"
+
+    return {
+        "Bank": "Crédit Agricole (France)",
+        "Account Number": acc_match.group(1) if acc_match else "N/A",
+        "IBAN": iban_clean,
+        "Currency": "EUR (€)",
+        "Year": stmt_year,
+    }
+
+
+def extract_sorted_lines(reader, pages_to_process):
+    """Extracts PDF text fragments and groups them into top-to-bottom, left-to-right rows."""
+    all_lines = []
+
+    for page_idx in range(pages_to_process):
+        page = reader.pages[page_idx]
+        page_items = []
+
+        def visitor_body(text, cm, tm, font_dict, font_size):
+            if text and text.strip():
+                x = tm[4]
+                y = round(tm[5], 1)
+                page_items.append({"text": text.strip(), "x": x, "y": y})
+
+        page.extract_text(visitor_text=visitor_body)
+
+        lines_by_y = {}
+        for item in page_items:
+            matched_y = None
+            for existing_y in lines_by_y:
+                if abs(existing_y - item["y"]) <= 2.5:
+                    matched_y = existing_y
+                    break
+            if matched_y is None:
+                lines_by_y[item["y"]] = []
+                matched_y = item["y"]
+            lines_by_y[matched_y].append(item)
+
+        for y in sorted(lines_by_y.keys(), reverse=True):
+            row_items = sorted(lines_by_y[y], key=lambda i: i["x"])
+            all_lines.append(row_items)
+
+    return all_lines
+
+
+def is_ca_footer_or_header_noise(txt):
+    """Filters out recurring Crédit Agricole page headers/footers without hardcoding client names."""
+    if not txt:
+        return True
+    if re.match(r"^Page\s+\d+(\s*/\s*\d+)?$", txt, re.IGNORECASE):
+        return True
+    if txt.lower().startswith("crédit agricole") or txt.lower().startswith("credit agricole"):
+        return True
+    return False
+
+
+def parse_ca_transactions(all_lines, stmt_year):
+    """Parses Crédit Agricole transactions using DD.MM dates and X-coordinates for Debit/Credit."""
+    tx_start_regex = re.compile(r"^(\d{2}\.\d{2})\s+(\d{2}\.\d{2})$")
+    amt_regex = re.compile(r"^(\d{1,3}(?:[\s\xa0]\d{3})*,\d{2})$")
+
+    transactions = []
+    current_tx = None
+
+    for row_items in all_lines:
+        line_str = " ".join(i["text"] for i in row_items)
+
+        if "Total des opérations" in line_str or "Ancien solde" in line_str or "Date opé." in line_str:
+            if current_tx and current_tx["Amount"] > 0:
+                transactions.append(current_tx)
+                current_tx = None
+            continue
+
+        first_two = " ".join(i["text"] for i in row_items[:2]) if len(row_items) >= 2 else ""
+        date_match = tx_start_regex.match(first_two)
+
+        if date_match:
+            if current_tx and current_tx["Amount"] > 0:
+                transactions.append(current_tx)
+
+            op_date = f"{date_match.group(1)}.{stmt_year}"
+            val_date = f"{date_match.group(2)}.{stmt_year}"
+            desc_parts = []
+            amount_val = 0.0
+            tx_type = "Debit"
+
+            for item in row_items[2:]:
+                txt = item["text"].replace("¨", "").strip()
+                if not txt:
+                    continue
+                if amt_regex.match(txt):
+                    amount_val = parse_french_amount(txt)
+                    tx_type = "Credit" if item["x"] > CREDIT_X_THRESHOLD else "Debit"
+                else:
+                    desc_parts.append(txt)
+
+            current_tx = {
+                "Date": op_date,
+                "Value Date": val_date,
+                "Description": " ".join(desc_parts),
+                "Amount": amount_val,
+                "Type": tx_type,
+            }
+
+        elif current_tx is not None:
+            for item in row_items:
+                txt = item["text"].replace("¨", "").strip()
+                if is_ca_footer_or_header_noise(txt):
+                    continue
+                if amt_regex.match(txt) and current_tx["Amount"] == 0.0:
+                    current_tx["Amount"] = parse_french_amount(txt)
+                    current_tx["Type"] = "Credit" if item["x"] > CREDIT_X_THRESHOLD else "Debit"
+                else:
+                    current_tx["Description"] += " " + txt
+
+    if current_tx and current_tx["Amount"] > 0:
+        transactions.append(current_tx)
+
+    return transactions
+
+
+def write_ca_excel(output_excel, df, metadata):
+    """Exports parsed transactions and audit summary to a styled Excel workbook."""
+    with pd.ExcelWriter(output_excel, engine="openpyxl") as writer:
+        df.to_excel(writer, sheet_name="Opérations", index=False)
+        cat_summary = df.groupby("Category")[["Debit", "Credit"]].sum().reset_index()
+        cat_summary.to_excel(writer, sheet_name="Synthèse & Audit", index=False, startrow=7)
+
+    wb = load_workbook(output_excel)
+    ws_tx = wb["Opérations"]
+    header_fill = PatternFill(start_color=ESPRESSO_HEX, end_color=ESPRESSO_HEX, fill_type="solid")
+    header_font = Font(color="FFFFFF", bold=True)
+
+    for cell in ws_tx[1]:
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center")
+
+    ws_sum = wb["Synthèse & Audit"]
+    ws_sum["A1"] = "CRÉDIT AGRICOLE - RAPPORT D'AUDIT"
+    ws_sum["A1"].font = Font(size=14, bold=True, color=ESPRESSO_HEX)
+
+    ws_sum["A2"] = f"Compte N°: {metadata['Account Number']}"
+    ws_sum["B2"] = f"IBAN: {metadata['IBAN']}"
+    ws_sum["A3"] = f"Année: {metadata['Year']}"
+    ws_sum["B3"] = f"Devise: {metadata['Currency']}"
+
+    ws_sum["A5"] = "Total Crédits (Entrées):"
+    ws_sum["B5"] = round(df["Credit"].sum(), 2)
+    ws_sum["A6"] = "Total Débits (Sorties):"
+    ws_sum["B6"] = round(df["Debit"].sum(), 2)
+
+    for cell in ws_sum[8]:
+        cell.fill = header_fill
+        cell.font = header_font
+
+    for sheet in [ws_tx, ws_sum]:
+        for col in sheet.columns:
+            max_len = max((len(str(cell.value or "")) for cell in col), default=10)
+            sheet.column_dimensions[col[0].column_letter].width = min(max_len + 4, 48)
+
+    wb.save(output_excel)
+
 
 def process_fab_pdf(pdf_path, output_excel, is_pro=False):
-    """FAB Bank Statement Parser - Fully Optimized & Bulletproofed."""
+    """
+    Crédit Agricole (France) Digital PDF Statement Parser.
+    Kept function name compatible with app.py.
+    """
     try:
-        # 1. File & Encryption Check
         if not os.path.exists(pdf_path):
             return {"status": "error", "message": "PDF file not found on server."}
 
@@ -22,229 +221,49 @@ def process_fab_pdf(pdf_path, output_excel, is_pro=False):
         if reader.is_encrypted:
             return {
                 "status": "error",
-                "message": "This PDF is password-protected. Please remove the password and upload again."
+                "message": "This PDF is password-protected. Please remove the password and upload again.",
             }
 
         total_pages = len(reader.pages)
         if total_pages == 0:
             return {"status": "error", "message": "The uploaded PDF has 0 pages."}
 
-        # 2. Extract First Page & Verify Bank Identity
         first_page_text = reader.pages[0].extract_text() or ""
         if len(first_page_text.strip()) < 30:
             return {
                 "status": "error",
-                "message": "Scanned/Image PDF detected. Only digital bank PDFs are supported."
+                "message": "Scanned/Image PDF detected. Only digital bank PDFs are supported.",
             }
 
-        if "First Abu Dhabi Bank" not in first_page_text and "bankfab.com" not in first_page_text:
+        if "CREDIT AGRICOLE" not in first_page_text.upper() and "RELEVE DE COMPTES" not in first_page_text.upper():
             return {
                 "status": "error",
-                "message": "Unsupported Bank! Currently only First Abu Dhabi Bank (FAB) statements are supported."
+                "message": "Unsupported Bank! Currently only Crédit Agricole (France) statements are supported.",
             }
 
-        # 3. Extract Account Metadata
-        iban_match = re.search(r"IBAN:\s*([A-Z0-9]+)", first_page_text)
-        acc_match = re.search(r"Account number:\s*(\d+)", first_page_text)
-        curr_match = re.search(r"Currency:\s*([A-Z]{3})", first_page_text)
-        period_match = re.search(r"Account statement:\s*(.+)", first_page_text)
-
-        metadata = {
-            "Bank": "First Abu Dhabi Bank (FAB)",
-            "Account Number": acc_match.group(1) if acc_match else "N/A",
-            "IBAN": iban_match.group(1) if iban_match else "N/A",
-            "Currency": curr_match.group(1) if curr_match else "AED",
-            "Period": period_match.group(1).strip() if period_match else "N/A",
-        }
-
-        # 4. Free vs Pro Page Limit
+        metadata = extract_ca_metadata(first_page_text)
         pages_to_process = total_pages if is_pro else min(3, total_pages)
-        full_text = ""
-
-        for i in range(pages_to_process):
-            page_text = reader.pages[i].extract_text() or ""
-            header_match = re.search(
-                r"(?:Posting\s+)?Date\s+Value\s+Date.*?Balance", page_text, re.DOTALL
-            )
-            if header_match:
-                table_part = page_text[header_match.end():]
-            else:
-                table_part = page_text
-            table_part = table_part.split("This is a system generated document")[0]
-            full_text += "\n" + table_part.strip()
-
-        if not full_text.strip():
-            return {
-                "status": "error",
-                "message": "Could not locate transaction table in this FAB PDF."
-            }
-
-        # 5. Split Transactions
-        tx_pattern = re.compile(
-            r"(?=\b\d{2}-[A-Za-z]{3}-\d{4}\s+\d{2}-[A-Za-z]{3}-\d{4}\b)"
-        )
-        raw_blocks = [b.strip() for b in tx_pattern.split(full_text) if b.strip()]
-
-        row_regex = re.compile(
-            r"^(?P<date>\d{2}-[A-Za-z]{3}-\d{4})\s+"
-            r"(?P<val_date>\d{2}-[A-Za-z]{3}-\d{4})\s+"
-            r"(?P<desc>.*?)\s+"
-            r"(?P<amount>[\d,]+\.\d{2})\s+"
-            r"(?P<balance>[\d,]+\.\d{2})$",
-            re.DOTALL,
-        )
-
-        transactions = []
-        for block in raw_blocks:
-            clean_block = " ".join(block.split())
-            match = row_regex.match(clean_block)
-            if match:
-                try:
-                    data = match.groupdict()
-                    amt_str = data["amount"].replace(",", "")
-                    bal_str = data["balance"]
-                    if bal_str.count(",") > 1:
-                        parts = bal_str.split(",")
-                        bal_str = "".join(parts[:-1]).replace(",", "") + "." + parts[-1]
-                    else:
-                        bal_str = bal_str.replace(",", "")
-
-                    amt = float(amt_str)
-                    bal = float(bal_str)
-
-                    transactions.append({
-                        "Date": data["date"],
-                        "Value Date": data["val_date"],
-                        "Description": data["desc"],
-                        "Amount": amt,
-                        "Balance": bal,
-                    })
-                except ValueError:
-                    continue
+        all_lines = extract_sorted_lines(reader, pages_to_process)
+        transactions = parse_ca_transactions(all_lines, metadata["Year"])
 
         if not transactions:
             return {
                 "status": "error",
-                "message": "No valid transaction rows could be parsed."
+                "message": "No valid transaction rows could be parsed from this Crédit Agricole PDF.",
             }
 
         df = pd.DataFrame(transactions)
+        df["Debit"] = df.apply(lambda r: r["Amount"] if r["Type"] == "Debit" else 0.0, axis=1)
+        df["Credit"] = df.apply(lambda r: r["Amount"] if r["Type"] == "Credit" else 0.0, axis=1)
+        df["Description"] = df["Description"].str.replace(r"\s+", " ", regex=True).str.strip()
+        df["Category"] = df["Description"].apply(categorize_fr)
+        df = df[["Date", "Value Date", "Description", "Debit", "Credit", "Category"]]
 
-        # 6. Debit vs Credit via balance math + keyword fallback
-        debits = []
-        credits = []
-        audit_status = []
-        credit_keywords = [
-            "inward", "salary", "deposit", "reverse charges", "credit", "refund"
-        ]
-
-        for i in range(len(df)):
-            curr_bal = df.loc[i, "Balance"]
-            amt = df.loc[i, "Amount"]
-            desc_lower = df.loc[i, "Description"].lower()
-
-            if i == 0:
-                if any(k in desc_lower for k in credit_keywords):
-                    credits.append(amt)
-                    debits.append(0.0)
-                else:
-                    debits.append(amt)
-                    credits.append(0.0)
-                audit_status.append("Opening Row")
-            else:
-                prev_bal = df.loc[i - 1, "Balance"]
-                if round(prev_bal + amt, 2) == round(curr_bal, 2):
-                    credits.append(amt)
-                    debits.append(0.0)
-                    audit_status.append("OK")
-                elif round(prev_bal - amt, 2) == round(curr_bal, 2):
-                    debits.append(amt)
-                    credits.append(0.0)
-                    audit_status.append("OK")
-                else:
-                    if any(k in desc_lower for k in credit_keywords):
-                        credits.append(amt)
-                        debits.append(0.0)
-                    else:
-                        debits.append(amt)
-                        credits.append(0.0)
-                    audit_status.append("MISMATCH / CHECK")
-
-        df["Debit"] = debits
-        df["Credit"] = credits
-        df["Audit Check"] = audit_status
-        df = df[["Date", "Value Date", "Description", "Debit", "Credit", "Balance", "Audit Check"]]
-
-        # 7. Auto-Categorization
-        def categorize(desc):
-            d = desc.lower()
-            if "vat" in d or "charge" in d or "chgs" in d:
-                return "Bank Fees & VAT"
-            elif "salary" in d:
-                return "Salary / Payroll"
-            elif "utility" in d:
-                return "Utility Bills"
-            elif "debit card" in d:
-                return "Card / POS Expense"
-            elif "atm" in d:
-                return "ATM Cash"
-            elif "transfer" in d:
-                return "Fund Transfer"
-            return "Other"
-
-        df["Category"] = df["Description"].apply(categorize)
-
-        # 8. Export Multi-Sheet Excel
-        with pd.ExcelWriter(output_excel, engine="openpyxl") as writer:
-            df.to_excel(writer, sheet_name="Transactions", index=False)
-            cat_summary = df.groupby("Category")[["Debit", "Credit"]].sum().reset_index()
-            cat_summary.to_excel(writer, sheet_name="Summary & Audit", index=False, startrow=7)
-
-        # 9. Styling (Matches Espresso Brown Theme)
-        wb = load_workbook(output_excel)
-        ws_tx = wb["Transactions"]
-        header_fill = PatternFill(start_color="3E2723", end_color="3E2723", fill_type="solid")
-        header_font = Font(color="FFFFFF", bold=True)
-        warn_fill = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
-
-        for cell in ws_tx[1]:
-            cell.fill = header_fill
-            cell.font = header_font
-            cell.alignment = Alignment(horizontal="center")
-
-        for row in ws_tx.iter_rows(min_row=2, max_row=ws_tx.max_row):
-            if row[6].value == "MISMATCH / CHECK":
-                for c in row:
-                    c.fill = warn_fill
-
-        ws_sum = wb["Summary & Audit"]
-        ws_sum["A1"] = "FAB STATEMENT AUDIT REPORT"
-        ws_sum["A1"].font = Font(size=14, bold=True, color="3E2723")
-
-        ws_sum["A2"] = f"Account No: {metadata['Account Number']}"
-        ws_sum["B2"] = f"IBAN: {metadata['IBAN']}"
-        ws_sum["A3"] = f"Period: {metadata['Period']}"
-        ws_sum["B3"] = f"Currency: {metadata['Currency']}"
-
-        ws_sum["A5"] = "Total Credits (Inflow):"
-        ws_sum["B5"] = round(df["Credit"].sum(), 2)
-        ws_sum["A6"] = "Total Debits (Outflow):"
-        ws_sum["B6"] = round(df["Debit"].sum(), 2)
-
-        for cell in ws_sum[8]:
-            cell.fill = header_fill
-            cell.font = header_font
-
-        for sheet in [ws_tx, ws_sum]:
-            for col in sheet.columns:
-                max_len = max((len(str(cell.value or "")) for cell in col), default=10)
-                sheet.column_dimensions[col[0].column_letter].width = min(max_len + 4, 45)
-
-        wb.save(output_excel)
+        write_ca_excel(output_excel, df, metadata)
 
         return {
             "status": "success",
-            "message": "FAB statement parsed successfully!",
+            "message": "Crédit Agricole statement parsed successfully!",
             "metadata": metadata,
             "total_pages": total_pages,
             "processed_pages": pages_to_process,
@@ -255,16 +274,5 @@ def process_fab_pdf(pdf_path, output_excel, is_pro=False):
         }
 
     except Exception as e:
-        return {
-            "status": "error",
-            "message": f"An unexpected error occurred while processing the FAB statement: {str(e)}"
-        }
-
-
-# Example Usage (Testing ke liye)
-if __name__ == "__main__":
-    sample_pdf = "fab_statement.pdf"
-    output_file = "fab_parsed_report.xlsx"
-
-    result = process_fab_pdf(sample_pdf, output_file, is_pro=True)
-    print(result)
+        return {"status": "error", "message": f"Unexpected processing error: {str(e)}"}
+        
