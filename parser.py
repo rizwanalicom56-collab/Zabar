@@ -56,6 +56,14 @@ def is_noise_line(line):
     if not l:
         return True
     low = l.lower()
+    if "solde" in low:
+        return True
+    if "ancien" in low:
+        return True
+    if "nouveau" in low:
+        return True
+    if "total des" in low:
+        return True
     if re.match(r"^\d{1,3}\s*$", l):
         return True
     if re.match(r"^page\s+\d+", low):
