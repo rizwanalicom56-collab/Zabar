@@ -1,6 +1,5 @@
-# parser.py — Salamum | Crédit Agricole (France) — V7 Recovery
-# Fix: Agar main loop se koi tx chhoot jaye to recovery usko wapas layegi
-# Contract: process_fab_pdf(pdf_path, output_excel, is_pro=False)
+# parser.py — Salamum | Crédit Agricole (France) — V8
+# Fix: Recovery sirf Date + Amount se check karegi, duplicate nahi layegi
 
 import os
 import re
@@ -182,7 +181,6 @@ def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
             if "solde" in line.lower() or "ancien" in line.lower() or "nouveau" in line.lower() or "total" in line.lower():
                 cur = None
             continue
-        # Header chipka ho to kaat do
         m_header = re.search(r"(\d{2}[./]\d{2}\s+\d{2}[./]\d{2}\s+)", line)
         if m_header and not re.match(r"^\d{2}[./]\d{2}\s+", line):
             line = line[m_header.start():].strip()
@@ -239,16 +237,16 @@ def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
         }
     push()
 
-    # ★★★ RECOVERY PASS ★★★
-    # Agar koi line main loop se chhoot gayi, jaise '40079 29.01 29.01 Virement Web Mme Boye 300,00'
-    # To usko yahan se dobara pakro. Date kahin bhi ho, dhoond lo.
+    # ★★★ V8 FIX - RECOVERY KO LAGAAM ★★★
+    # Pehle recovery Description se check karti thi, is liye duplicate la rahi thi
+    # Ab sirf Date + Amount se check karegi
+    # Agar us Date par us Amount ki transaction pehle se hai to dobara nahi joregi
     seen = set()
     for t in txs:
-        seen.add((t["Date"], round(t["Amount"], 2), t["Description"][:25].lower().strip()))
+        seen.add((t["Date"], round(t["Amount"], 2)))
     for line in lines:
         if is_noise_line(line):
             continue
-        # Date kahin bhi ho, search se pakro, match se nahi
         m = re.search(r"(\d{2}[./]\d{2})\s+(\d{2}[./]\d{2})\s+(.*)", line)
         if not m:
             continue
@@ -266,13 +264,11 @@ def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
         dl = desc.lower()
         if "solde" in dl or "ancien" in dl or "nouveau" in dl or "total" in dl:
             continue
-        # Agar ye Date + Amount + Description pehle se hai to skip, warna add karo
-        key = (f"{op.replace('/', '.')}.{resolve(op)}", round(amt_val, 2), desc[:25].lower().strip())
-        if key in seen:
-            continue
-        # Sirf wahi add karo jo bilkul pakka transaction lag raha hai
-        # Taake header wali nakli line add na ho jaye
         if len(desc) < 5:
+            continue
+        key = (f"{op.replace('/', '.')}.{resolve(op)}", round(amt_val, 2))
+        # Agar ye Date + Amount pehle se hai to ye duplicate hai, skip karo
+        if key in seen:
             continue
         seen.add(key)
         txs.append({
@@ -283,7 +279,6 @@ def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
             "Type": decide_type(desc, am.group(1)),
         })
 
-    # Date ke hisaab se sort kar do taake Excel me order sahi rahe
     def sort_key(t):
         try:
             d, mth, y = t["Date"].split(".")
