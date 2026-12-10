@@ -1,308 +1,249 @@
+# app.py - Salamum SaaS - UPDATED V2
+# No Iframe - Firebase Bridge - Main Python Parser + Groq Fallback
+# Frontend = HTML (Cloudflare) -> Firebase (JSON) -> Streamlit Backend
+
 import base64
 import json
 import os
+import time
 import uuid
+import requests
 import streamlit as st
-import streamlit.components.v1 as components
 from parser import process_fab_pdf
 
-st.set_page_config(
-    page_title="Salamum | Crédit Agricole Statement to Excel",
-    page_icon="📊",
-    layout="centered",
-)
+st.set_page_config(page_title="Salamum Bot Backend - ON", layout="centered")
+st.title("🤖 Salamum SaaS - Backend ON Ha")
+st.write("Frontend = HTML, Bridge = Firebase, Main = Python Parser, Fallback = Groq")
+
+# --- 1. SECRETS - Keys yahan mat likhna, Streamlit Secrets me dalna ---
+FIREBASE_URL = st.secrets["FIREBASE_URL"]
+# Jese: https://salamum-bot-default-rtdb.firebaseio.com
+GROQ_KEYS = [
+    st.secrets["GROQ_KEY_1"],
+    st.secrets["GROQ_KEY_2"],
+    st.secrets["GROQ_KEY_3"],
+]
 
 TEMP_DIR = "temp_files"
 os.makedirs(TEMP_DIR, exist_ok=True)
 
-IS_PRO = False
+if "groq_index" not in st.session_state:
+    st.session_state.groq_index = 0
 
+def get_groq_key():
+    # Rotation - ek thake to dusri
+    k = GROQ_KEYS[st.session_state.groq_index % len(GROQ_KEYS)]
+    st.session_state.groq_index += 1
+    return k
 
-def send_to_html(msg_type: str, payload: dict):
-    """Sends a JSON payload up to ancestor frames hosting the Streamlit embed."""
-    data = json.dumps({"type": msg_type, "payload": payload}, ensure_ascii=False).replace("</", "<\\/")
-    components.html(
-        f"""
-        <script>
-        (function() {{
-          const data = {data};
-          let w = window;
-          for (let i = 0; i < 6; i++) {{
-            try {{
-              if (w.parent && w.parent !== w) {{
-                w = w.parent;
-                w.postMessage(data, "*");
-              }} else {{
-                break;
-              }}
-            }} catch (e) {{
-              break;
-            }}
-          }}
-        }})();
-        </script>
-        """,
-        height=0,
-    )
-
-
-def install_upload_hook():
-    """Notifies the parent page immediately when a PDF file is chosen or dropped."""
-    components.html(
-        """
-        <script>
-        (function() {
-          let pd, pw;
-          try { pw = window.parent; pd = pw.document; } catch (e) { return; }
-
-          function broadcast(msg) {
-            let w = window;
-            for (let i = 0; i < 6; i++) {
-              try {
-                if (w.parent && w.parent !== w) {
-                  w = w.parent;
-                  w.postMessage(msg, "*");
-                } else {
-                  break;
-                }
-              } catch (e) {
-                break;
-              }
-            }
-          }
-
-          function announce(name) {
-            if (!name || !/\\.pdf$/i.test(name)) return;
-            broadcast({
-              type: "SALAMUM_SHOW_ANIMATION",
-              payload: { filename: name, phase: "upload" }
-            });
-          }
-
-          if (pw.__salamumHandlers) {
-            try {
-              pd.removeEventListener("change", pw.__salamumHandlers.change, true);
-              pd.removeEventListener("drop", pw.__salamumHandlers.drop, true);
-            } catch (e) {}
-          }
-
-          const onChange = function(e) {
-            const t = e.target;
-            if (t && t.type === "file" && t.files && t.files[0]) {
-              announce(t.files[0].name);
-            }
-          };
-
-          const onDrop = function(e) {
-            const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-            if (f) announce(f.name);
-          };
-
-          pd.addEventListener("change", onChange, true);
-          pd.addEventListener("drop", onDrop, true);
-          pw.__salamumHandlers = { change: onChange, drop: onDrop };
-        })();
-        </script>
-        """,
-        height=0,
-    )
-
-
-st.markdown(
-    """
-<style>
-@import url('https://googleapis.com');
-
-:root{
-  --ink:#231812;
-  --gold:#C9A86A;
-  --gold-soft:#D4B483;
-  --muted:#8a7a6e;
-}
-
-html, body, .stApp, button, input{
-  font-family:'Poppins', sans-serif !important;
-}
-.stApp{ background:transparent !important; color:var(--ink); }
-
-#MainMenu, footer, header,
-[data-testid="stToolbar"],
-[data-testid="stDecoration"],
-[data-testid="stStatusWidget"],
-[data-testid="stViewerBadge"],
-[class*="viewerBadge"],
-.stDeployButton{
-  display:none !important;
-}
-
-.block-container{
-  max-width:100% !important;
-  min-height:100vh !important;
-  padding:0 !important;
-  margin:0 !important;
-  display:flex !important;
-  align-items:center !important;
-  justify-content:center !important;
-}
-
-[data-testid="stVerticalBlock"],
-[data-testid="stElementContainer"],
-[data-testid="stFileUploader"]{
-  margin:0 !important;
-  padding:0 !important;
-  width:100% !important;
-}
-[data-testid="stFileUploader"] > label{ display:none !important; }
-
-[data-testid="stFileUploaderDropzone"]{
-  background:transparent !important;
-  border:none !important;
-  padding:14px 12px !important;
-  min-height:220px !important;
-  width:100% !important;
-  display:flex !important;
-  flex-direction:column !important;
-  align-items:center !important;
-  justify-content:center !important;
-  gap:10px !important;
-  text-align:center !important;
-  box-sizing:border-box !important;
-}
-
-[data-testid="stFileUploaderDropzoneInstructions"] > *{ display:none !important; }
-[data-testid="stFileUploaderDropzoneInstructions"]{
-  width:100% !important;
-  display:flex !important;
-  flex-direction:column !important;
-  align-items:center !important;
-  justify-content:center !important;
-  text-align:center !important;
-  gap:6px !important;
-  margin:0 auto !important;
-}
-
-[data-testid="stFileUploaderDropzoneInstructions"]::before{
-  content:"";
-  display:block;
-  width:50px;
-  height:50px;
-  margin:0 auto;
-  background-color:var(--ink);
-  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://w3.org' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'/><polyline points='14 2 14 8 20 8'/><line x1='16' y1='13' x2='8' y2='13'/><line x1='16' y1='17' x2='8' y2='17'/></svg>");
-  background-repeat:no-repeat;
-  background-position:center;
-  border-radius:14px;
-}
-
-[data-testid="stFileUploaderDropzoneInstructions"]::after{
-  content:"Drop your Crédit Agricole PDF here\\A or click to select from your device";
-  display:block;
-  width:100%;
-  text-align:center;
-  white-space:pre-line;
-  font-size:13px;
-  color:#8a7a6e;
-  line-height:1.5;
-  font-weight:400;
-}
-
-[data-testid="stFileUploaderDropzone"] button{
-  background:var(--ink) !important;
-  color:#fff !important;
-  border:none !important;
-  border-radius:100px !important;
-  padding:0 !important;
-  width:100%;
-  max-width:240px;
-  height:42px;
-  margin:0 auto !important;
-  display:flex !important;
-  align-items:center !important;
-  justify-content:center !important;
-  font-size:0 !important;
-  position:relative;
-  transition:.25s;
-}
-[data-testid="stFileUploaderDropzone"] button *{ display:none !important; }
-[data-testid="stFileUploaderDropzone"] button::after{
-  content:"Select PDF";
-  font-size:13.5px;
-  font-weight:600;
-  color:#fff;
-  letter-spacing:.2px;
-  text-align:center;
-}
-[data-testid="stFileUploaderDropzone"] button:hover{
-  background:#3a2a20 !important;
-}
-
-[data-testid="stFileUploaderFile"],
-[data-testid="stSpinner"]{
-  display:none !important;
-}
-</style>
-""",
-    unsafe_allow_html=True,
-)
-
-install_upload_hook()
-
-uploaded_pdf = st.file_uploader(
-    "Choose a Crédit Agricole PDF file",
-    type=["pdf"],
-    label_visibility="collapsed",
-)
-
-if uploaded_pdf is not None:
-    send_to_html("SALAMUM_SHOW_ANIMATION", {"filename": uploaded_pdf.name, "phase": "convert"})
-
-    file_id = str(uuid.uuid4())[:8]
-    safe_name = os.path.basename(uploaded_pdf.name)
-    temp_pdf = os.path.join(TEMP_DIR, f"{file_id}_{safe_name}")
-    out_xlsx = os.path.join(TEMP_DIR, f"CA_Clean_{file_id}.xlsx")
-
+def read_firebase(path):
     try:
-        with open(temp_pdf, "wb") as f:
-            f.write(uploaded_pdf.getbuffer())
+        r = requests.get(f"{FIREBASE_URL}/{path}.json", timeout=15)
+        return r.json()
+    except Exception as e:
+        st.error(f"Firebase Read Error: {e}")
+        return None
 
-        result = process_fab_pdf(temp_pdf, out_xlsx, is_pro=IS_PRO)
+def write_firebase(path, data):
+    try:
+        requests.put(f"{FIREBASE_URL}/{path}.json", json=data, timeout=20)
+        return True
+    except Exception as e:
+        st.error(f"Firebase Write Error: {e}")
+        return False
 
-        if result.get("status") == "error":
-            send_to_html(
-                "SALAMUM_RESULT",
-                {"status": "error", "message": str(result.get("message", "Could not process PDF."))},
-            )
-        else:
-            excel_b64 = ""
-            if os.path.exists(out_xlsx):
-                with open(out_xlsx, "rb") as f_excel:
-                    excel_b64 = base64.b64encode(f_excel.read()).decode("utf-8")
+def groq_fallback(pdf_text_sample, filename):
+    # Jab Python Parser fail ho jaye to Groq bachaega
+    # Groq ko statement ka sample de ke JSON mangenge
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    headers = {"Authorization": f"Bearer {get_groq_key()}", "Content-Type": "application/json"}
+    prompt = f"""
+    You are a bank statement parser. Extract transactions from this French Crédit Agricole statement sample.
+    Return ONLY valid JSON like: {{"transactions": [{{"Date": "12.01.2026", "Description": "...", "Amount": 123.45, "Type": "Debit"}}], "account_no": "...", "currency": "EUR"}}
+    Sample text (first 6000 chars):
+    {pdf_text_sample[:6000]}
+    Filename: {filename}
+    """
+    payload = {
+        "model": "llama-3.1-8b-instant",
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.1,
+    }
+    try:
+        r = requests.post(url, headers=headers, json=payload, timeout=30)
+        txt = r.json()["choices"][0]["message"]["content"]
+        # Groq kabhi kabhi ```json likh deta ha, usko saaf karo
+        txt = txt.replace("```json", "").replace("```", "").strip()
+        return json.loads(txt)
+    except Exception as e:
+        return {"error": str(e)}
 
-            meta = result.get("metadata", {})
-            account_no = str(meta.get("Account Number", "N/A"))
-            locked_pages = int(result.get("locked_pages", 0))
+def make_excel_from_groq(groq_data, out_xlsx):
+    # Groq ke JSON se Excel banao - Python wala hi Excel banayega
+    # Taake design same rahe
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Opérations"
+    ws.append(["Date", "Value Date", "Description", "Debit", "Credit", "Category"])
+    total_debit = 0.0
+    total_credit = 0.0
+    for t in groq_data.get("transactions", []):
+        amt = float(t.get("Amount", 0))
+        typ = t.get("Type", "Debit")
+        debit = amt if typ == "Debit" else 0.0
+        credit = amt if typ == "Credit" else 0.0
+        total_debit += debit
+        total_credit += credit
+        ws.append([t.get("Date", ""), t.get("Date", ""), t.get("Description", ""), debit, credit, "Autres Opérations"])
+    ws.column_dimensions["A"].width = 14
+    ws.column_dimensions["B"].width = 14
+    ws.column_dimensions["C"].width = 55
+    ws.column_dimensions["D"].width = 16
+    ws.column_dimensions["E"].width = 16
+    ws.column_dimensions["F"].width = 28
+    wb.save(out_xlsx)
+    return total_debit, total_credit
 
-            send_to_html(
-                "SALAMUM_RESULT",
-                {
+# --- 2. MAIN LOOP - Firebase Sunne Wala ---
+st.write("🔔 Firebase ko sun raha hun... Har 2 sec baad check karunga")
+
+command = read_firebase("commands")
+
+# FIX: Agar commands string ha to ignore karo, dict hi chahiye
+if isinstance(command, dict) and command.get("status") == "new":
+    cmd_type = command.get("type")
+    st.success(f"Kaam aa gaya! Type: {cmd_type}")
+
+    # --- TYPE 1: PDF CONVERT - SaaS Wala Main Kaam ---
+    if cmd_type == "pdf_convert":
+        filename = command.get("filename", "statement.pdf")
+        pdf_b64 = command.get("pdf_base64", "")
+        is_pro = command.get("is_pro", False)
+        st.write(f"📄 PDF aayi: {filename} | Pro: {is_pro}")
+
+        file_id = str(uuid.uuid4())[:8]
+        safe_name = os.path.basename(filename)
+        temp_pdf = os.path.join(TEMP_DIR, f"{file_id}_{safe_name}")
+        out_xlsx = os.path.join(TEMP_DIR, f"CA_Clean_{file_id}.xlsx")
+
+        try:
+            # 1. PDF ko Firebase se nikal ke temp me likho
+            with open(temp_pdf, "wb") as f:
+                f.write(base64.b64decode(pdf_b64))
+
+            # 2. MAIN: Tera Python Parser try karega
+            st.write("🐍 Step 1: Python Parser try kar raha hun...")
+            result = process_fab_pdf(temp_pdf, out_xlsx, is_pro=is_pro)
+
+            used_groq = False
+            if result.get("status") == "error":
+                # 3. FALLBACK: Groq ko bulao
+                st.warning(f"Python Parser fail: {result.get('message')} - Ab Groq ko bula raha hun...")
+                used_groq = True
+                # PDF ka text nikal ke Groq ko do
+                try:
+                    from pypdf import PdfReader
+                    reader = PdfReader(temp_pdf)
+                    sample = ""
+                    for p in reader.pages[:3]:
+                        sample += (p.extract_text() or "") + "\n"
+                except:
+                    sample = ""
+                groq_data = groq_fallback(sample, filename)
+                if "error" in groq_data:
+                    write_firebase("results", {"status": "error", "message": f"Python + Groq dono fail: {groq_data['error']}", "used_groq": True})
+                else:
+                    td, tc = make_excel_from_groq(groq_data, out_xlsx)
+                    # Excel ko base64 me kar ke Firebase me bhejo
+                    with open(out_xlsx, "rb") as fe:
+                        excel_b64 = base64.b64encode(fe.read()).decode("utf-8")
+                    write_firebase("results", {
+                        "status": "ok",
+                        "filename": f"Credit_Agricole_Audit_{groq_data.get('account_no','N/A')}.xlsx",
+                        "excel_base64": excel_b64,
+                        "account_no": str(groq_data.get("account_no", "N/A")),
+                        "currency": "EUR (€)",
+                        "processed_pages": 3,
+                        "total_pages": 3,
+                        "tx_count": len(groq_data.get("transactions", [])),
+                        "total_credit": round(tc, 2),
+                        "total_debit": round(td, 2),
+                        "locked_pages": 0,
+                        "show_pro_button": False,
+                        "used_groq": True,
+                        "parser_note": "Python fail hua tha, Groq ne bachaya"
+                    })
+            else:
+                # Python Parser kamyab ho gaya
+                st.success(f"✅ Python Parser kamyab! Tx: {result.get('tx_count')}")
+                excel_b64 = ""
+                if os.path.exists(out_xlsx):
+                    with open(out_xlsx, "rb") as fe:
+                        excel_b64 = base64.b64encode(fe.read()).decode("utf-8")
+                meta = result.get("metadata", {})
+                write_firebase("results", {
                     "status": "ok",
-                    "filename": f"Credit_Agricole_Audit_{account_no}.xlsx",
+                    "filename": f"Credit_Agricole_Audit_{meta.get('Account Number','N/A')}.xlsx",
                     "excel_base64": excel_b64,
-                    "account_no": account_no,
+                    "account_no": str(meta.get("Account Number", "N/A")),
                     "currency": str(meta.get("Currency", "EUR (€)")),
                     "processed_pages": int(result.get("processed_pages", 0)),
                     "total_pages": int(result.get("total_pages", 0)),
                     "tx_count": int(result.get("tx_count", 0)),
                     "total_credit": float(result.get("total_credit", 0.0)),
                     "total_debit": float(result.get("total_debit", 0.0)),
-                    "locked_pages": locked_pages,
-                    "show_pro_button": (not IS_PRO) and locked_pages > 0,
-                },
-            )
-    finally:
-        for path in (temp_pdf, out_xlsx):
-            if os.path.exists(path):
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
+                    "locked_pages": int(result.get("locked_pages", 0)),
+                    "show_pro_button": (not is_pro) and int(result.get("locked_pages", 0)) > 0,
+                    "used_groq": False,
+                    "parser_note": "Python Parser se hua"
+                })
+
+            # Command ko done karo taake dobara na chale
+            write_firebase("commands", {"status": "done"})
+
+        except Exception as e:
+            write_firebase("results", {"status": "error", "message": f"Unexpected: {str(e)}"})
+            write_firebase("commands", {"status": "done"})
+        finally:
+            # File auto-delete - Privacy guarantee
+            for p in (temp_pdf, out_xlsx):
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except:
+                        pass
+
+    # --- TYPE 2: CHAT - Bot wala ---
+    elif cmd_type == "chat":
+        user_msg = command.get("message", "")
+        st.write(f"💬 Chat aaya: {user_msg}")
+        # Groq se chat ka jawab
+        url = "https://api.groq.com/openai/v1/chat/completions"
+        headers = {"Authorization": f"Bearer {get_groq_key()}", "Content-Type": "application/json"}
+        payload = {
+            "model": "llama-3.1-8b-instant",
+            "messages": [
+                {"role": "system", "content": "You are Salamum Bot, helpful assistant for bank statement to Excel conversion. Reply in simple English + Roman Urdu mix, short."},
+                {"role": "user", "content": user_msg}
+            ]
+        }
+        try:
+            r = requests.post(url, headers=headers, json=payload, timeout=20)
+            reply = r.json()["choices"][0]["message"]["content"]
+        except Exception as e:
+            reply = f"Sorry bhai, thoda issue ha: {e}"
+        write_firebase("results", {"status": "done", "reply": reply, "type": "chat"})
+        write_firebase("commands", {"status": "done"})
+
+    else:
+        st.warning(f"Pata nahi ye kis type ka kaam ha: {cmd_type}")
+        write_firebase("commands", {"status": "done"})
+
+else:
+    st.info(f"Current commands: {command} - Koi naya kaam nahi, wait kar raha hun...")
+
+# No Wait System - Har 2 sec baad check
+time.sleep(2)
+st.rerun()
