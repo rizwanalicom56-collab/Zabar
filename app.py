@@ -1,6 +1,6 @@
-# app.py - Salamum SaaS - UPDATED V3 FINAL
-# No Iframe - Firebase Bridge - Main Python Parser + Groq Fallback
-# Frontend = HTML (Cloudflare) -> Firebase (JSON) -> Streamlit Backend
+# app.py - Salamum SaaS - UPDATED V4 FINAL - OpenAI 120B
+# No Iframe - Firebase Bridge - Main Python Parser + Groq Fallback (GPT-OSS-120B)
+# Frontend = HTML -> Firebase -> Streamlit Backend
 
 import base64
 import json
@@ -13,11 +13,10 @@ from parser import process_fab_pdf
 
 st.set_page_config(page_title="Salamum Bot Backend - ON", layout="centered")
 st.title("🤖 Salamum SaaS - Backend ON Ha")
-st.write("Frontend = HTML, Bridge = Firebase, Main = Python Parser, Fallback = Groq")
+st.write("Frontend = HTML, Bridge = Firebase, Main = Python Parser, Fallback = OpenAI GPT-OSS-120B")
 
 # --- 1. SECRETS ---
 FIREBASE_URL = st.secrets["FIREBASE_URL"]
-# Jese: https://salamum-bot-default-rtdb.firebaseio.com
 GROQ_KEYS = [
     st.secrets["GROQ_KEY_1"],
     st.secrets["GROQ_KEY_2"],
@@ -31,12 +30,11 @@ if "groq_index" not in st.session_state:
     st.session_state.groq_index = 0
 
 def get_groq_key():
-    # Rotation - ek thake to dusri
     k = GROQ_KEYS[st.session_state.groq_index % len(GROQ_KEYS)]
     st.session_state.groq_index += 1
     return k.strip()
 
-# --- 2. FIREBASE - FIXED VERSION ---
+# --- 2. FIREBASE ---
 def read_firebase(path):
     try:
         base = FIREBASE_URL.rstrip("/")
@@ -64,7 +62,7 @@ def write_firebase(path, data):
         st.error(f"Firebase Write Error: {e}")
         return False
 
-# --- 3. GROQ FALLBACK - FIXED VERSION ---
+# --- 3. GROQ FALLBACK - OPENAI GPT-OSS-120B ---
 def groq_fallback(pdf_text_sample, filename):
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {"Authorization": f"Bearer {get_groq_key()}", "Content-Type": "application/json"}
@@ -76,12 +74,12 @@ def groq_fallback(pdf_text_sample, filename):
     Filename: {filename}
     """
     payload = {
-        "model": "llama-3.3-70b-versatile",
+        "model": "openai/gpt-oss-120b",
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.1,
     }
     try:
-        r = requests.post(url, headers=headers, json=payload, timeout=30)
+        r = requests.post(url, headers=headers, json=payload, timeout=45)
         data = r.json()
         if "error" in data:
             return {"error": f"Groq Error {r.status_code}: {data['error'].get('message','')}"}
@@ -128,7 +126,6 @@ if isinstance(command, dict) and command.get("status") == "new":
     cmd_type = command.get("type")
     st.success(f"Kaam aa gaya! Type: {cmd_type}")
 
-    # --- TYPE 1: PDF CONVERT ---
     if cmd_type == "pdf_convert":
         filename = command.get("filename", "statement.pdf")
         pdf_b64 = command.get("pdf_base64", "")
@@ -144,14 +141,12 @@ if isinstance(command, dict) and command.get("status") == "new":
             with open(temp_pdf, "wb") as f:
                 f.write(base64.b64decode(pdf_b64))
 
-            # MAIN: Python Parser
             st.write("🐍 Step 1: Python Parser try kar raha hun...")
             result = process_fab_pdf(temp_pdf, out_xlsx, is_pro=is_pro)
             st.write(f"Python Result: {result.get('status')} - {result.get('message','')}")
 
             if result.get("status") == "error":
-                # FALLBACK: Groq
-                st.warning(f"Python Parser fail: {result.get('message')} - Ab Groq ko bula raha hun...")
+                st.warning(f"Python Parser fail: {result.get('message')} - Ab OpenAI 120B ko bula raha hun...")
                 try:
                     from pypdf import PdfReader
                     reader = PdfReader(temp_pdf)
@@ -182,7 +177,7 @@ if isinstance(command, dict) and command.get("status") == "new":
                         "show_pro_button": False,
                         "used_groq": True,
                         "audit_rate": 0,
-                        "parser_note": "Python fail hua tha, Groq ne bachaya"
+                        "parser_note": "Python fail hua tha, OpenAI 120B ne bachaya"
                     })
             else:
                 st.success(f"✅ Python Parser kamyab! Tx: {result.get('tx_count')}")
@@ -222,21 +217,20 @@ if isinstance(command, dict) and command.get("status") == "new":
                     except:
                         pass
 
-    # --- TYPE 2: CHAT ---
     elif cmd_type == "chat":
         user_msg = command.get("message", "")
         st.write(f"💬 Chat aaya: {user_msg}")
         url = "https://api.groq.com/openai/v1/chat/completions"
         headers = {"Authorization": f"Bearer {get_groq_key()}", "Content-Type": "application/json"}
         payload = {
-            "model": "llama-3.3-70b-versatile",
+            "model": "openai/gpt-oss-120b",
             "messages": [
                 {"role": "system", "content": "You are Salamum Bot, helpful assistant for bank statement to Excel conversion. Reply in simple English + Roman Urdu mix, short."},
                 {"role": "user", "content": user_msg}
             ]
         }
         try:
-            r = requests.post(url, headers=headers, json=payload, timeout=20)
+            r = requests.post(url, headers=headers, json=payload, timeout=30)
             data = r.json()
             if "choices" in data:
                 reply = data["choices"][0]["message"]["content"]
