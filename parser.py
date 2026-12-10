@@ -1,372 +1,236 @@
-# parser.py — Salamum | Crédit Agricole (France) — V8
-# Fix: Recovery sirf Date + Amount se check karegi, duplicate nahi layegi
+# parser.py — Salamum | Crédit Agricole (France) — V9 NEW
+# Tera New Parser - Bank To Excel Wala - Ab SaaS Ready
+# Logic: Layout + Gap Method - Debit/Credit gap se pehchanta ha
+# No sys.exit - Streamlit ko band nahi karega
 
 import os
 import re
+from decimal import Decimal
+from datetime import date
 
-try:
-    from pypdf import PdfReader
-except ImportError:
-    from PyPDF2 import PdfReader
-
-import pdfplumber
+from pypdf import PdfReader
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 
-ESPRESSO_HEX = "3E2723"
-DEFAULT_CREDIT_X = 490.0
+MONTHS = {"janvier": 1, "février": 2, "fevrier": 2, "mars": 3, "avril": 4, "mai": 5, "juin": 6,
+          "juillet": 7, "août": 8, "aout": 8, "septembre": 9, "octobre": 10, "novembre": 11, "décembre": 12, "decembre": 12}
 
-def clean_fragment(s):
-    if not s:
-        return ""
-    return s.replace("¨", "").replace("þ", "").replace("Π", "").replace("□", "").strip()
+AMT = r"\d{1,3}(?:[ \u00a0\u202f]\d{3})*,\d{2}"
+AMT_END = re.compile(rf"(?:^|\s{{2,}})({AMT})(?=\s*[¨þ□☐]?\s*$)")
+AMT_MARK = re.compile(rf"(?:^|\s{{2,}})({AMT})(\s*)[¨þ□☐]\s*$")
+AMT_ALL = re.compile(rf"(?:^|\s{{2,}})({AMT})(?=\s{{2,}}|\s*[¨þ□☐]?\s*$)")
+TX_START = re.compile(r"^\s*(\d{2})\.(\d{2})\s+(\d{2})\.(\d{2})\s+(.*\S)\s*$")
+STOP = re.compile(r"^\s*Page\s+\d+\s*/|Total des op[ée]rations|Nouveau solde|Ancien solde|Vos r[ée]serves financi", re.I)
 
-def parse_french_amount(s):
-    return float(s.replace(" ", "").replace("\xa0", "").replace("\u202f", "").replace("€", "").replace(",", "."))
+def D(s):
+    return Decimal(re.sub(r"[ \u00a0\u202f]", "", s).replace(",", "."))
 
-def categorize_fr(desc):
-    d = re.sub(r"\s+", " ", desc.lower()).strip()
-    if "carte" in d:
-        return "Paiement Carte (POS)"
-    if "virement" in d or re.search(r"\bvir\b", d):
-        return "Virements (Transfers)"
-    if "prlv" in d or "prelevement" in d or "prélèvement" in d:
-        return "Prélèvements (Direct Debit)"
-    if "frais" in d or "cotis" in d or "interet" in d or "intérêt" in d:
-        return "Frais Bancaires & Cotisations"
-    if "ret dab" in d or "retrait" in d or "dab " in d:
-        return "Retrait Espèces (ATM)"
-    return "Autres Opérations"
-
-def extract_ca_metadata(first_page_text):
-    iban_m = re.search(r"IBAN\s*:\s*([A-Z0-9\s]{15,34})", first_page_text)
-    acc_m = re.search(r"Compte\s+(?:Ch[èe]que|D[ée]p[ôo]t)\s+n°\s*(\d+)", first_page_text, re.IGNORECASE)
-    year_m = re.search(r"Date\s+d'arrêté\s*:\s*\d{1,2}\s+[A-Za-zéûôàè]+\s+(\d{4})", first_page_text, re.IGNORECASE)
-    return {
-        "Bank": "Crédit Agricole (France)",
-        "Account Number": acc_m.group(1) if acc_m else "N/A",
-        "IBAN": re.sub(r"\s+", " ", iban_m.group(1)).strip() if iban_m else "N/A",
-        "Currency": "EUR (€)",
-        "Year": year_m.group(1) if year_m else "2026",
-    }
-
-def is_noise_line(line):
-    l = line.strip()
-    if not l:
-        return True
-    low = l.lower()
-    if "solde" in low:
-        return True
-    if "ancien" in low:
-        return True
-    if "nouveau" in low:
-        return True
-    if "total des" in low:
-        return True
-    if re.match(r"^\d{1,3}\s*$", l):
-        return True
-    if re.match(r"^page\s+\d+", low):
-        return True
-    if "libellé des opérations" in low:
-        return True
-    if l in {"Date", "opé.", "valeur"} or l.startswith("Date opé"):
-        return True
-    if "releve de comptes" in low or "relevé de comptes" in low:
-        return True
-    if "date d'arrêté" in low:
-        return True
-    if l.startswith("IBAN"):
-        return True
-    if "compte chèque n°" in low:
-        return True
-    if "crédit agricole du" in low:
-        return True
-    if re.match(r"^\d{6}\s+\d{6}", l):
-        return True
-    if l in {"SYNTHESE", "CREDIT AGRICOLE", "DU LANGUEDOC"}:
-        return True
-    return False
-
-def get_text_lines_v3(pdf_path, pages_to_process):
-    lines = []
-    with pdfplumber.open(pdf_path) as pdf:
-        for pi in range(min(pages_to_process, len(pdf.pages))):
-            txt = pdf.pages[pi].extract_text(x_tolerance=2, y_tolerance=3) or ""
-            for raw in txt.splitlines():
-                c = clean_fragment(raw)
-                if c:
-                    lines.append(c)
-    return lines
-
-def split_merged_lines(lines):
-    out = []
-    date_start = re.compile(r"(?=\d{2}[./]\d{2}\s+\d{2}[./]\d{2}\s+)")
-    for line in lines:
-        parts = date_start.split(line)
-        for p in parts:
-            p = p.strip()
-            if p:
-                out.append(p)
-    return out
-
-def get_amount_x_map(pdf_path, pages_to_process):
-    amt_map = {}
-    try:
-        with pdfplumber.open(pdf_path) as pdf:
-            for pi in range(min(pages_to_process, len(pdf.pages))):
-                words = pdf.pages[pi].extract_words() or []
-                for w in words:
-                    t = w["text"].strip().replace("¨", "")
-                    if re.match(r"^\d{1,3}(?:[,\s]\d{3})*,\d{2}$", t):
-                        amt_map[t] = float(w["x0"])
-    except Exception:
-        pass
-    return amt_map
-
-def get_credit_threshold(pdf_path):
-    try:
-        with pdfplumber.open(pdf_path) as pdf:
-            for page in pdf.pages[:1]:
-                words = page.extract_words() or []
-                dx = cx = None
-                for w in words:
-                    t = w["text"].strip().lower()
-                    if t in {"débit", "debit"}:
-                        dx = float(w["x0"])
-                    if t in {"crédit", "credit"}:
-                        cx = float(w["x0"])
-                if dx is not None and cx is not None and cx > dx + 20:
-                    return (dx + cx) / 2.0
-    except Exception:
-        pass
-    return DEFAULT_CREDIT_X
-
-def parse_transactions(lines, stmt_year, amt_x_map, credit_x):
-    tx_re = re.compile(r"^(\d{2}[./]\d{2})(?:[./]\d{2,4})?\s+(\d{2}[./]\d{2})(?:[./]\d{2,4})?\s*(.*)$")
-    tx_single = re.compile(r"^(\d{2}[./]\d{2})(?:[./]\d{2,4})?\s+(.*)$")
-    amt_re = re.compile(r"(?:^|\s)(\d{1,3}(?:[\s\xa0\u202f]\d{3})*,\d{2})\s*$")
-    txs = []
-    cur = None
-
-    def resolve(ddmm):
+def get_pages(path, pages_to_process=None):
+    pages = []
+    reader = PdfReader(path)
+    total = len(reader.pages)
+    limit = total if pages_to_process is None else min(pages_to_process, total)
+    for i in range(limit):
         try:
-            m = int(re.split(r"[./]", ddmm)[1])
-            y = int(stmt_year)
-            if m == 12:
-                return str(y - 1)
-        except Exception:
-            pass
-        return str(stmt_year)
+            t = reader.pages[i].extract_text(extraction_mode="layout")
+        except TypeError:
+            t = reader.pages[i].extract_text()
+        pages.append((t or "").replace("\u00a0", " ").splitlines())
+    return pages, total
 
-    def push():
-        nonlocal cur
-        if cur and cur["Amount"] > 0:
-            dl = cur["Description"].lower()
-            if "solde" not in dl and "ancien" not in dl and "nouveau" not in dl and "total" not in dl:
-                txs.append(cur)
-        cur = None
+def column_edges(line):
+    i_d = line.find("Débit"); i_c = line.find("Crédit")
+    if i_d < 0 or i_c < 0:
+        return None
+    i_box = max(line.rfind("þ"), line.rfind("¨"))
+    box = i_box if i_box > i_c else i_c + len("Crédit")
+    return box - (i_d + len("Débit"))
 
-    def decide_type(desc, amt_str):
-        if amt_str:
-            x = amt_x_map.get(amt_str.strip()) or amt_x_map.get(amt_str.strip().replace(" ", ""))
-            if x is not None:
-                return "Credit" if x > credit_x else "Debit"
-        dl = desc.lower()
-        if any(k in dl for k in ["virement caf", "virement de", "virement dgfip", "virement recu", "virement reçu", "remboursement", "remise cheque", "remise chèque", "salaire"]):
-            return "Credit"
-        return "Debit"
+def side_by_gap(gap, edges):
+    return "debit" if gap > edges / 2 else "credit"
 
-    for line in lines:
-        if is_noise_line(line):
-            if "solde" in line.lower() or "ancien" in line.lower() or "nouveau" in line.lower() or "total" in line.lower():
-                cur = None
-            continue
-        m_header = re.search(r"(\d{2}[./]\d{2}\s+\d{2}[./]\d{2}\s+)", line)
-        if m_header and not re.match(r"^\d{2}[./]\d{2}\s+", line):
-            line = line[m_header.start():].strip()
-        low = line.lower()
-        if "total des opérations" in low or "ancien solde" in low or "nouveau solde" in low:
-            push()
-            continue
-        m = tx_re.match(line)
-        op = val = rest = None
-        if m:
-            op, val, rest = m.group(1), m.group(2), m.group(3).strip()
-        else:
-            m2 = tx_single.match(line)
-            if m2 and (amt_re.search(line) or len(m2.group(2)) > 5):
-                op = val = m2.group(1)
-                rest = m2.group(2).strip()
-            else:
-                if cur is not None:
-                    if cur["Amount"] == 0:
-                        am = amt_re.search(line)
-                        if am:
-                            try:
-                                cur["Amount"] = parse_french_amount(am.group(1))
-                                before = line[:am.start(1)].strip()
-                                if before:
-                                    cur["Description"] += " " + before
-                                cur["Type"] = decide_type(cur["Description"], am.group(1))
-                                continue
-                            except Exception:
-                                pass
-                    if not re.match(r"^\d+$", line.strip()):
-                        cur["Description"] += " " + line
+def parse_internal(path, pages_to_process):
+    pages, total_pages = get_pages(path, pages_to_process)
+    alltxt = "\n".join("\n".join(p) for p in pages)
+    meta = {"Fichier": os.path.basename(path)}
+
+    m = re.search(r"RELEVE DE COMPTES EN EUROS\s+N°\s*(\d+)", alltxt, re.I)
+    meta["Relevé n°"] = m.group(1) if m else ""
+    m = re.search(r"Date d.arr[êe]t[ée]\s*:\s*(\d{1,2})\s+([A-Za-zéûÉ]+)\s+(\d{4})", alltxt)
+    arrete = None
+    if m and m.group(2).lower() in MONTHS:
+        arrete = date(int(m.group(3)), MONTHS[m.group(2).lower()], int(m.group(1)))
+    meta["Date d'arrêté"] = arrete
+    m = re.search(r"^\s*(.+?)\s+-\s+(Compte [^\n]*?)\s+n°\s*(\d+)", alltxt, re.M)
+    if m:
+        meta["Titulaire"], meta["Type de compte"], meta["N° de compte"] = m.group(1).strip(), m.group(2).strip(), m.group(3)
+    else:
+        meta["Titulaire"] = meta["Type de compte"] = meta["N° de compte"] = ""
+    m = re.search(r"IBAN\s*:\s*([A-Z]{2}\d{2}[\dA-Z ]+?)\s+BIC\s*:\s*([A-Z0-9]+)", alltxt)
+    meta["IBAN"], meta["BIC"] = (re.sub(r"\s+", " ", m.group(1)).strip(), m.group(2)) if m else ("", "")
+
+    txs, cur = [], None
+    old_bal = new_bal = tot_deb = tot_cre = single_total = None
+    old_label = new_label = ""
+    for pno, lines in enumerate(pages, start=1):
+        edges, in_table = None, False
+        for ln in lines:
+            if "Libellé des opérations" in ln and "Débit" in ln:
+                edges = column_edges(ln); in_table = True; cur = None; continue
+            if edges is None:
                 continue
-        push()
-        amt_val = 0.0
-        desc = rest
-        typ = "Debit"
-        am = amt_re.search(rest)
-        amt_str = None
-        if am:
-            amt_str = am.group(1)
-            try:
-                amt_val = parse_french_amount(amt_str)
-            except Exception:
-                amt_val = 0.0
-            desc = rest[:am.start(1)].strip()
-            typ = decide_type(desc, amt_str)
-        cur = {
-            "Date": f"{op.replace('/', '.')}.{resolve(op)}",
-            "Value Date": f"{val.replace('/', '.')}.{resolve(val)}",
-            "Description": desc,
-            "Amount": amt_val,
-            "Type": typ,
-        }
-    push()
+            m2 = re.search(r"Ancien solde\s+(cr[ée]diteur|d[ée]biteur)\s+au\s+(\d{2}\.\d{2}\.\d{4})", ln, re.I)
+            if m2:
+                a = AMT_END.search(ln)
+                if a:
+                    v = D(a.group(1))
+                    old_bal = v if m2.group(1).lower().startswith("cr") else -v
+                    old_label = f"Ancien solde {m2.group(1)} au {m2.group(2)}"
+                cur = None; continue
+            m2 = re.search(r"Nouveau solde\s+(cr[ée]diteur|d[ée]biteur)\s+au\s+(\d{2}\.\d{2}\.\d{4})", ln, re.I)
+            if m2:
+                a = AMT_END.search(ln)
+                if a:
+                    v = D(a.group(1))
+                    new_bal = v if m2.group(1).lower().startswith("cr") else -v
+                    new_label = f"Nouveau solde {m2.group(1)} au {m2.group(2)}"
+                cur = None; in_table = False; continue
+            if re.search(r"Total des op[ée]rations", ln, re.I):
+                found = [D(a.group(1)) for a in AMT_ALL.finditer(ln)]
+                if len(found) == 2:
+                    tot_deb, tot_cre = found
+                elif len(found) == 1:
+                    single_total = found[0]
+                cur = None; in_table = False; continue
+            if STOP.search(ln):
+                cur = None; in_table = False; continue
+            if not in_table:
+                continue
+            m3 = TX_START.match(ln)
+            if m3:
+                rest = ln[m3.start(5):]
+                a = AMT_MARK.search(rest)
+                if not a:
+                    # Pehle wala sys.exit hata diya - ab skip karega, Streamlit band nahi hoga
+                    cur = None; continue
+                label_part = rest[:a.start(1)].rstrip()
+                cur = {"page": pno, "op": (m3.group(1), m3.group(2)), "val": (m3.group(3), m3.group(4)),
+                       "first": label_part, "extra": [], "amount": D(a.group(1)),
+                       "side": side_by_gap(len(a.group(2)), edges)}
+                txs.append(cur); continue
+            if cur is not None and ln.strip():
+                cur["extra"].append(re.sub(r"\s+", " ", ln.strip()))
+    if single_total is not None and tot_deb is None and tot_cre is None:
+        sd = sum((t["amount"] for t in txs if t["side"] == "debit"), Decimal("0"))
+        sc = sum((t["amount"] for t in txs if t["side"] == "credit"), Decimal("0"))
+        if sd == single_total:
+            tot_deb, tot_cre = sd, Decimal("0")
+        elif sc == single_total:
+            tot_deb, tot_cre = Decimal("0"), sc
+    if old_bal is None:
+        old_bal = Decimal("0")
+    if new_bal is None:
+        new_bal = old_bal - sum((t["amount"] for t in txs if t["side"] == "debit"), Decimal("0")) + sum((t["amount"] for t in txs if t["side"] == "credit"), Decimal("0"))
+    return meta, txs, (old_bal, old_label), (new_bal, new_label), tot_deb, tot_cre, total_pages
 
-    # ★★★ V8 FIX - RECOVERY KO LAGAAM ★★★
-    # Pehle recovery Description se check karti thi, is liye duplicate la rahi thi
-    # Ab sirf Date + Amount se check karegi
-    # Agar us Date par us Amount ki transaction pehle se hai to dobara nahi joregi
-    seen = set()
+def build_rows(txs, arrete):
+    def to_date(ddmm, ref):
+        if ref is None:
+            return None
+        d, m = int(ddmm[0]), int(ddmm[1])
+        y = ref.year - 1 if (m > ref.month and ref.month < 6) else ref.year
+        # Dec wali transaction pichle saal ki hoti ha
+        if m == 12 and ref.month == 1:
+            y = ref.year - 1
+        try:
+            return date(y, m, d)
+        except:
+            return ref
+    rows = []
     for t in txs:
-        seen.add((t["Date"], round(t["Amount"], 2)))
-    for line in lines:
-        if is_noise_line(line):
-            continue
-        m = re.search(r"(\d{2}[./]\d{2})\s+(\d{2}[./]\d{2})\s+(.*)", line)
-        if not m:
-            continue
-        op, val, rest = m.group(1), m.group(2), m.group(3).strip()
-        am = amt_re.search(rest)
-        if not am:
-            continue
-        try:
-            amt_val = parse_french_amount(am.group(1))
-        except Exception:
-            continue
-        if amt_val <= 0:
-            continue
-        desc = rest[:am.start(1)].strip()
-        dl = desc.lower()
-        if "solde" in dl or "ancien" in dl or "nouveau" in dl or "total" in dl:
-            continue
-        if len(desc) < 5:
-            continue
-        key = (f"{op.replace('/', '.')}.{resolve(op)}", round(amt_val, 2))
-        # Agar ye Date + Amount pehle se hai to ye duplicate hai, skip karo
-        if key in seen:
-            continue
-        seen.add(key)
-        txs.append({
-            "Date": f"{op.replace('/', '.')}.{resolve(op)}",
-            "Value Date": f"{val.replace('/', '.')}.{resolve(val)}",
-            "Description": desc,
-            "Amount": amt_val,
-            "Type": decide_type(desc, am.group(1)),
-        })
+        first = re.sub(r"\s+", " ", t["first"]).strip()
+        parts = re.split(r"\s{2,}", first, maxsplit=1)
+        if len(parts) == 2:
+            typ, lib = parts
+        else:
+            typ, _, lib = first.partition(" ")
+        lib = re.sub(r"\s+", " ", lib).strip()
+        deb = t["amount"] if t["side"] == "debit" else Decimal("0")
+        cre = t["amount"] if t["side"] == "credit" else Decimal("0")
+        rows.append({"d_op": to_date(t["op"], arrete), "d_val": to_date(t["val"], arrete),
+                     "type": typ.strip(), "lib": lib, "det": " ".join(t["extra"]),
+                     "deb": deb, "cre": cre, "page": t["page"]})
+    return rows
 
-    def sort_key(t):
-        try:
-            d, mth, y = t["Date"].split(".")
-            return (int(y), int(mth), int(d))
-        except Exception:
-            return (0, 0, 0)
-    txs = sorted(txs, key=sort_key)
-    return txs
+def build_excel(meta, rows, old, new, tot_deb, tot_cre, out):
+    old_bal, old_label = old; new_bal, new_label = new
+    sum_deb = sum((r["deb"] for r in rows), Decimal("0"))
+    sum_cre = sum((r["cre"] for r in rows), Decimal("0"))
+    bal = old_bal; run = []
+    for r in rows:
+        bal = bal - r["deb"] + r["cre"]; run.append(bal)
+    calc_new = old_bal - sum_deb + sum_cre
+    checks = [
+        ("Total débits: relevé = somme des lignes", tot_deb, sum_deb, tot_deb is not None and tot_deb == sum_deb),
+        ("Total crédits: relevé = somme des lignes", tot_cre, sum_cre, tot_cre is not None and tot_cre == sum_cre),
+        ("Nouveau solde: relevé = ancien solde - débits + crédits", new_bal, calc_new, new_bal is not None and new_bal == calc_new),
+        ("Chaque opération a un seul montant (débit OU crédit)", len(rows),
+         sum(1 for r in rows if (r["deb"] > 0) != (r["cre"] > 0)), all((r["deb"] > 0) != (r["cre"] > 0) for r in rows)),
+        ("Solde après la dernière ligne = nouveau solde", new_bal, run[-1] if run else old_bal, bool(run) and run[-1] == new_bal),
+    ]
+    ok = sum(1 for c in checks if c[3]); rate = ok / len(checks) * 100 if checks else 0
+    thin = Side(style="thin", color="BBBBBB"); border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    hfill = PatternFill("solid", fgColor="1F4E78"); hfont = Font(bold=True, color="FFFFFF")
+    eur = '#,##0.00 "€";[Red]-#,##0.00 "€"'
+    wb = Workbook(); ws = wb.active; ws.title = "Opérations"
+    cols = ["N°", "Date opé.", "Date valeur", "Type", "Libellé", "Détails", "Débit (€)", "Crédit (€)", "Solde après (€)", "Page"]
+    ws.append(cols)
+    ws.append([None, None, None, None, old_label, None, None, None, float(old_bal), None])
+    for i, (r, b) in enumerate(zip(rows, run), start=1):
+        ws.append([i, r["d_op"], r["d_val"], r["type"], r["lib"], r["det"],
+                   float(r["deb"]) if r["deb"] else None, float(r["cre"]) if r["cre"] else None, float(b), r["page"]])
+    ws.append([None, None, None, None, "TOTAL des opérations", None, float(sum_deb), float(sum_cre), None, None])
+    ws.append([None, None, None, None, new_label, None, None, None, float(new_bal), None])
+    for c in ws[1]:
+        c.fill, c.font, c.border = hfill, hfont, border
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    for row in ws.iter_rows(min_row=2):
+        for c in row: c.border = border
+        row[1].number_format = row[2].number_format = "DD/MM/YYYY"
+        for k in (6, 7, 8): row[k].number_format = eur
+        row[5].alignment = Alignment(wrap_text=True, vertical="top")
+    for rr in (2, ws.max_row - 1, ws.max_row):
+        for c in ws[rr]: c.font = Font(bold=True); c.fill = PatternFill("solid", fgColor="DDEBF7")
+    for col, w in zip("ABCDEFGHIJ", (6, 12, 12, 11, 38, 60, 14, 14, 16, 7)):
+        ws.column_dimensions[col].width = w
+    ws.freeze_panes = "A2"; ws.auto_filter.ref = f"A1:J{ws.max_row - 2}"
+    s = wb.create_sheet("Résumé")
+    s.append(["Information", "Valeur"])
+    info = [("Fichier", meta["Fichier"]), ("Titulaire", meta["Titulaire"]), ("Compte", meta["Type de compte"]),
+            ("N° de compte", meta["N° de compte"]), ("IBAN", meta["IBAN"]), ("BIC", meta["BIC"]),
+            ("Relevé n°", meta["Relevé n°"]), ("Date d'arrêté", meta["Date d'arrêté"]),
+            (old_label, float(old_bal)), (new_label, float(new_bal)),
+            ("Total débits (relevé)", float(tot_deb) if tot_deb is not None else None),
+            ("Total crédits (relevé)", float(tot_cre) if tot_cre is not None else None),
+            ("Nombre d'opérations", len(rows))]
+    for k, v in info: s.append([k, v])
+    s.append([]); s.append(["Contrôle", "Relevé", "Calculé", "Résultat"])
+    cstart = s.max_row
+    for name, a, b, passed in checks:
+        s.append([name, float(a) if isinstance(a, Decimal) else a, float(b) if isinstance(b, Decimal) else b,
+                  "OK ✔" if passed else "ERREUR ✘"])
+    s.append([]); s.append(["Taux de correspondance", f"{rate:.0f} %", f"{ok}/{len(checks)} contrôles OK"])
+    for c in s[1]: c.fill, c.font = hfill, hfont
+    for c in s[cstart]: c.fill, c.font = hfill, hfont
+    for r in range(2, s.max_row + 1):
+        for c in s[r]:
+            if c.value is not None: c.border = border
+    s.column_dimensions["A"].width = 58
+    for col in "BCD": s.column_dimensions[col].width = 30
+    wb.save(out)
+    return checks, rate, len(rows), sum_deb, sum_cre
 
-def write_excel_with_openpyxl(output_excel, transactions, metadata):
-    out_dir = os.path.dirname(output_excel)
-    if out_dir:
-        os.makedirs(out_dir, exist_ok=True)
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Opérations"
-    ws.append(["Date", "Value Date", "Description", "Debit", "Credit", "Category"])
-    header_fill = PatternFill(start_color=ESPRESSO_HEX, end_color=ESPRESSO_HEX, fill_type="solid")
-    header_font = Font(color="FFFFFF", bold=True, size=11)
-    thin_border = Border(
-        left=Side(style="thin", color="F0E2C0"),
-        right=Side(style="thin", color="F0E2C0"),
-        top=Side(style="thin", color="F0E2C0"),
-        bottom=Side(style="thin", color="F0E2C0"),
-    )
-    for cell in ws[1]:
-        cell.fill = header_fill
-        cell.font = header_font
-        cell.alignment = Alignment(horizontal="center", vertical="center")
-        cell.border = thin_border
-    total_debit = 0.0
-    total_credit = 0.0
-    cat_totals = {}
-    for t in transactions:
-        desc = re.sub(r"\s+", " ", t["Description"]).strip()
-        desc = re.sub(r"^\d{2}[./]\d{2}\s+", "", desc)
-        cat = categorize_fr(desc)
-        debit = t["Amount"] if t["Type"] == "Debit" else 0.0
-        credit = t["Amount"] if t["Type"] == "Credit" else 0.0
-        total_debit += debit
-        total_credit += credit
-        if cat not in cat_totals:
-            cat_totals[cat] = [0.0, 0.0]
-        cat_totals[cat][0] += debit
-        cat_totals[cat][1] += credit
-        ws.append([t["Date"], t["Value Date"], desc, debit, credit, cat])
-    for row in ws.iter_rows(min_row=2, max_row=ws.max_row, min_col=4, max_col=5):
-        for cell in row:
-            cell.number_format = '#,##0.00'
-            cell.border = thin_border
-    ws.column_dimensions["A"].width = 14
-    ws.column_dimensions["B"].width = 14
-    ws.column_dimensions["C"].width = 55
-    ws.column_dimensions["D"].width = 16
-    ws.column_dimensions["E"].width = 16
-    ws.column_dimensions["F"].width = 28
-    ws.freeze_panes = "A2"
-    ws.auto_filter.ref = f"A1:F{ws.max_row}"
-    ws.sheet_properties.pageSetUpPr.fitToPage = True
-    ws2 = wb.create_sheet("Synthèse & Audit")
-    ws2["A1"] = "CRÉDIT AGRICOLE - RAPPORT D'AUDIT"
-    ws2["A1"].font = Font(size=14, bold=True, color=ESPRESSO_HEX)
-    ws2["A2"] = f"Compte N°: {metadata['Account Number']}"
-    ws2["B2"] = f"IBAN: {metadata['IBAN']}"
-    ws2["A3"] = f"Année: {metadata['Year']}"
-    ws2["B3"] = f"Devise: {metadata['Currency']}"
-    ws2["A5"] = "Total Crédits (Entrées):"
-    ws2["B5"] = round(total_credit, 2)
-    ws2["A6"] = "Total Débits (Sorties):"
-    ws2["B6"] = round(total_debit, 2)
-    ws2["B5"].number_format = '#,##0.00'
-    ws2["B6"].number_format = '#,##0.00'
-    ws2["A5"].font = Font(bold=True)
-    ws2["A6"].font = Font(bold=True)
-    ws2.append([])
-    ws2.append(["Category", "Debit", "Credit"])
-    for cell in ws2[8]:
-        cell.fill = header_fill
-        cell.font = header_font
-        cell.alignment = Alignment(horizontal="center")
-    for cat, (d, c) in cat_totals.items():
-        ws2.append([cat, round(d, 2), round(c, 2)])
-    ws2.column_dimensions["A"].width = 35
-    ws2.column_dimensions["B"].width = 18
-    ws2.column_dimensions["C"].width = 18
-    wb.save(output_excel)
-    return total_debit, total_credit
-
+# --- Yehi function app.py bulayega ---
 def process_fab_pdf(pdf_path, output_excel, is_pro=False):
     try:
         if not os.path.exists(pdf_path):
@@ -383,28 +247,48 @@ def process_fab_pdf(pdf_path, output_excel, is_pro=False):
         norm = first_text.upper().replace("É", "E").replace("È", "E")
         if "CREDIT AGRICOLE" not in norm and "RELEVE DE COMPTES" not in norm:
             return {"status": "error", "message": "Unsupported Bank! Only Crédit Agricole (France)."}
-        meta = extract_ca_metadata(first_text)
+
         pages_to_process = total_pages if is_pro else min(3, total_pages)
-        raw_lines = get_text_lines_v3(pdf_path, pages_to_process)
-        lines = split_merged_lines(raw_lines)
-        amt_x_map = get_amount_x_map(pdf_path, pages_to_process)
-        credit_x = get_credit_threshold(pdf_path)
-        txs = parse_transactions(lines, meta["Year"], amt_x_map, credit_x)
-        if not txs:
-            carte_lines = [l for l in lines if "Carte" in l or "Virement" in l or "Prlv" in l][:3]
-            return {"status": "error", "message": f"No transactions. DEBUG lines={len(lines)} carte_sample={carte_lines} first3={lines[:3]}"}
-        td, tc = write_excel_with_openpyxl(output_excel, txs, meta)
+        meta, txs, old, new, td, tc = parse_internal(pdf_path, pages_to_process)
+
+        if meta["Date d'arrêté"] is None or not txs:
+            return {"status": "error", "message": "Koi operation/date nahi mili - shayad ye is bank ka format nahi."}
+
+        rows = build_rows(txs, meta["Date d'arrêté"])
+        checks, rate, n, sum_deb, sum_cre = build_excel(meta, rows, old, new, td, tc, output_excel)
+
+        # app.py ko purana format chahiye - wahi de rahe hain taake app.py na toote
+        transactions = []
+        for r in rows:
+            transactions.append({
+                "Date": r["d_op"].strftime("%d.%m.%Y") if r["d_op"] else "",
+                "Value Date": r["d_val"].strftime("%d.%m.%Y") if r["d_val"] else "",
+                "Description": f"{r['type']} {r['lib']} {r['det']}".strip(),
+                "Amount": float(r["deb"] if r["deb"] > 0 else r["cre"]),
+                "Type": "Debit" if r["deb"] > 0 else "Credit",
+            })
+
         return {
             "status": "success",
             "message": "OK",
-            "metadata": meta,
+            "metadata": {
+                "Bank": "Crédit Agricole (France)",
+                "Account Number": meta.get("N° de compte", "N/A") or "N/A",
+                "IBAN": meta.get("IBAN", "N/A"),
+                "Currency": "EUR (€)",
+                "Year": str(meta["Date d'arrêté"].year) if meta["Date d'arrêté"] else "2026",
+                "Titulaire": meta.get("Titulaire", ""),
+                "Releve No": meta.get("Relevé n°", ""),
+            },
             "total_pages": total_pages,
             "processed_pages": pages_to_process,
             "locked_pages": total_pages - pages_to_process,
-            "tx_count": len(txs),
-            "total_credit": round(tc, 2),
-            "total_debit": round(td, 2),
-            "transactions": txs,
+            "tx_count": n,
+            "total_credit": round(float(sum_cre), 2),
+            "total_debit": round(float(sum_deb), 2),
+            "audit_rate": rate,
+            "audit_checks": [{"name": c[0], "ok": c[3]} for c in checks],
+            "transactions": transactions,
         }
     except Exception as e:
         return {"status": "error", "message": f"Unexpected: {str(e)}"}
