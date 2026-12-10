@@ -1,7 +1,7 @@
-# parser.py — Salamum | Crédit Agricole (France) — V9 NEW
+# parser.py — Salamum | Crédit Agricole (France) — V9 NEW FIXED
 # Tera New Parser - Bank To Excel Wala - Ab SaaS Ready
 # Logic: Layout + Gap Method - Debit/Credit gap se pehchanta ha
-# No sys.exit - Streamlit ko band nahi karega
+# Fix: 7 values unpack - pehle 6 pakad raha tha isliye gir raha tha
 
 import os
 import re
@@ -111,7 +111,6 @@ def parse_internal(path, pages_to_process):
                 rest = ln[m3.start(5):]
                 a = AMT_MARK.search(rest)
                 if not a:
-                    # Pehle wala sys.exit hata diya - ab skip karega, Streamlit band nahi hoga
                     cur = None; continue
                 label_part = rest[:a.start(1)].rstrip()
                 cur = {"page": pno, "op": (m3.group(1), m3.group(2)), "val": (m3.group(3), m3.group(4)),
@@ -139,7 +138,6 @@ def build_rows(txs, arrete):
             return None
         d, m = int(ddmm[0]), int(ddmm[1])
         y = ref.year - 1 if (m > ref.month and ref.month < 6) else ref.year
-        # Dec wali transaction pichle saal ki hoti ha
         if m == 12 and ref.month == 1:
             y = ref.year - 1
         try:
@@ -249,7 +247,8 @@ def process_fab_pdf(pdf_path, output_excel, is_pro=False):
             return {"status": "error", "message": "Unsupported Bank! Only Crédit Agricole (France)."}
 
         pages_to_process = total_pages if is_pro else min(3, total_pages)
-        meta, txs, old, new, td, tc = parse_internal(pdf_path, pages_to_process)
+        # ★★★ FIX - 7 values pakdo, pehle 6 pakad raha tha ★★★
+        meta, txs, old, new, td, tc, _total_from_parse = parse_internal(pdf_path, pages_to_process)
 
         if meta["Date d'arrêté"] is None or not txs:
             return {"status": "error", "message": "Koi operation/date nahi mili - shayad ye is bank ka format nahi."}
@@ -257,7 +256,6 @@ def process_fab_pdf(pdf_path, output_excel, is_pro=False):
         rows = build_rows(txs, meta["Date d'arrêté"])
         checks, rate, n, sum_deb, sum_cre = build_excel(meta, rows, old, new, td, tc, output_excel)
 
-        # app.py ko purana format chahiye - wahi de rahe hain taake app.py na toote
         transactions = []
         for r in rows:
             transactions.append({
