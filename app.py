@@ -1,6 +1,6 @@
-# app.py - Salamum SaaS - UPDATED V4 FINAL - OpenAI 120B
-# No Iframe - Firebase Bridge - Main Python Parser + Groq Fallback (GPT-OSS-120B)
+# app.py - Salamum SaaS - V5 FINAL - NO AI - ONLY PYTHON PARSER
 # Frontend = HTML -> Firebase -> Streamlit Backend
+# AI nikal diya - Sirf Parser hi chalega
 
 import base64
 import json
@@ -11,28 +11,15 @@ import requests
 import streamlit as st
 from parser import process_fab_pdf
 
-st.set_page_config(page_title="Salamum Bot Backend - ON", layout="centered")
+st.set_page_config(page_title="Salamum Backend - ON", layout="centered")
 st.title("🤖 Salamum SaaS - Backend ON Ha")
-st.write("Frontend = HTML, Bridge = Firebase, Main = Python Parser, Fallback = OpenAI GPT-OSS-120B")
+st.write("Frontend = HTML, Bridge = Firebase, Engine = Sirf Python Parser - No AI")
 
 # --- 1. SECRETS ---
 FIREBASE_URL = st.secrets["FIREBASE_URL"]
-GROQ_KEYS = [
-    st.secrets["GROQ_KEY_1"],
-    st.secrets["GROQ_KEY_2"],
-    st.secrets["GROQ_KEY_3"],
-]
 
 TEMP_DIR = "temp_files"
 os.makedirs(TEMP_DIR, exist_ok=True)
-
-if "groq_index" not in st.session_state:
-    st.session_state.groq_index = 0
-
-def get_groq_key():
-    k = GROQ_KEYS[st.session_state.groq_index % len(GROQ_KEYS)]
-    st.session_state.groq_index += 1
-    return k.strip()
 
 # --- 2. FIREBASE ---
 def read_firebase(path):
@@ -62,61 +49,7 @@ def write_firebase(path, data):
         st.error(f"Firebase Write Error: {e}")
         return False
 
-# --- 3. GROQ FALLBACK - OPENAI GPT-OSS-120B ---
-def groq_fallback(pdf_text_sample, filename):
-    url = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {get_groq_key()}", "Content-Type": "application/json"}
-    prompt = f"""
-    You are a bank statement parser. Extract transactions from this French Crédit Agricole statement sample.
-    Return ONLY valid JSON like: {{"transactions": [{{"Date": "12.01.2026", "Description": "...", "Amount": 123.45, "Type": "Debit"}}], "account_no": "...", "currency": "EUR"}}
-    Sample text (first 6000 chars):
-    {pdf_text_sample[:6000]}
-    Filename: {filename}
-    """
-    payload = {
-        "model": "openai/gpt-oss-120b",
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.1,
-    }
-    try:
-        r = requests.post(url, headers=headers, json=payload, timeout=45)
-        data = r.json()
-        if "error" in data:
-            return {"error": f"Groq Error {r.status_code}: {data['error'].get('message','')}"}
-        if "choices" not in data:
-            return {"error": f"Groq ne choices nahi diya. Full jawab: {str(data)[:500]}"}
-        txt = data["choices"][0]["message"]["content"]
-        txt = txt.replace("```json", "").replace("```", "").strip()
-        return json.loads(txt)
-    except Exception as e:
-        return {"error": str(e)}
-
-def make_excel_from_groq(groq_data, out_xlsx):
-    from openpyxl import Workbook
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Opérations"
-    ws.append(["Date", "Value Date", "Description", "Debit", "Credit", "Category"])
-    total_debit = 0.0
-    total_credit = 0.0
-    for t in groq_data.get("transactions", []):
-        amt = float(t.get("Amount", 0))
-        typ = t.get("Type", "Debit")
-        debit = amt if typ == "Debit" else 0.0
-        credit = amt if typ == "Credit" else 0.0
-        total_debit += debit
-        total_credit += credit
-        ws.append([t.get("Date", ""), t.get("Date", ""), t.get("Description", ""), debit, credit, "Autres Opérations"])
-    ws.column_dimensions["A"].width = 14
-    ws.column_dimensions["B"].width = 14
-    ws.column_dimensions["C"].width = 55
-    ws.column_dimensions["D"].width = 16
-    ws.column_dimensions["E"].width = 16
-    ws.column_dimensions["F"].width = 28
-    wb.save(out_xlsx)
-    return total_debit, total_credit
-
-# --- 4. MAIN LOOP ---
+# --- 3. MAIN LOOP - SIRF PARSER ---
 st.write("🔔 Firebase ko sun raha hun... Har 2 sec baad check karunga")
 
 command = read_firebase("commands")
@@ -141,46 +74,21 @@ if isinstance(command, dict) and command.get("status") == "new":
             with open(temp_pdf, "wb") as f:
                 f.write(base64.b64decode(pdf_b64))
 
-            st.write("🐍 Step 1: Python Parser try kar raha hun...")
+            st.write("🐍 Parser chal raha ha... AI nahi ha, sirf Python!")
             result = process_fab_pdf(temp_pdf, out_xlsx, is_pro=is_pro)
-            st.write(f"Python Result: {result.get('status')} - {result.get('message','')}")
+            st.write(f"Parser Result: {result.get('status')} - {result.get('message','')} - Tx: {result.get('tx_count', 0)} - Audit: {result.get('audit_rate', 0)}%")
 
             if result.get("status") == "error":
-                st.warning(f"Python Parser fail: {result.get('message')} - Ab OpenAI 120B ko bula raha hun...")
-                try:
-                    from pypdf import PdfReader
-                    reader = PdfReader(temp_pdf)
-                    sample = ""
-                    for p in reader.pages[:3]:
-                        sample += (p.extract_text() or "") + "\n"
-                except Exception as e:
-                    sample = f"PDF text nahi mila: {e}"
-                groq_data = groq_fallback(sample, filename)
-                if "error" in groq_data:
-                    write_firebase("results", {"status": "error", "message": f"Python fail: {result.get('message')} | Groq fail: {groq_data['error']}", "used_groq": True})
-                else:
-                    td, tc = make_excel_from_groq(groq_data, out_xlsx)
-                    with open(out_xlsx, "rb") as fe:
-                        excel_b64 = base64.b64encode(fe.read()).decode("utf-8")
-                    write_firebase("results", {
-                        "status": "ok",
-                        "filename": f"Credit_Agricole_Audit_{groq_data.get('account_no','N/A')}.xlsx",
-                        "excel_base64": excel_b64,
-                        "account_no": str(groq_data.get("account_no", "N/A")),
-                        "currency": "EUR (€)",
-                        "processed_pages": 3,
-                        "total_pages": 3,
-                        "tx_count": len(groq_data.get("transactions", [])),
-                        "total_credit": round(tc, 2),
-                        "total_debit": round(td, 2),
-                        "locked_pages": 0,
-                        "show_pro_button": False,
-                        "used_groq": True,
-                        "audit_rate": 0,
-                        "parser_note": "Python fail hua tha, OpenAI 120B ne bachaya"
-                    })
+                # AI ko nahi bulana, seedha error bhej do - user ko sach batao
+                st.error(f"Parser fail: {result.get('message')}")
+                write_firebase("results", {
+                    "status": "error",
+                    "message": f"Parser ne ye PDF nahi parha: {result.get('message')} | Ye design alag ha ya scanned PDF ha. Naya Crédit Agricole wala PDF try karo.",
+                    "used_groq": False,
+                    "used_ai": False
+                })
             else:
-                st.success(f"✅ Python Parser kamyab! Tx: {result.get('tx_count')}")
+                st.success(f"✅ Parser kamyab! Tx: {result.get('tx_count')} - Audit: {result.get('audit_rate')}%")
                 excel_b64 = ""
                 if os.path.exists(out_xlsx):
                     with open(out_xlsx, "rb") as fe:
@@ -200,14 +108,16 @@ if isinstance(command, dict) and command.get("status") == "new":
                     "locked_pages": int(result.get("locked_pages", 0)),
                     "show_pro_button": (not is_pro) and int(result.get("locked_pages", 0)) > 0,
                     "used_groq": False,
+                    "used_ai": False,
                     "audit_rate": result.get("audit_rate", 100),
-                    "parser_note": "Python Parser se hua"
+                    "audit_checks": result.get("audit_checks", []),
+                    "parser_note": "Sirf Python Parser se hua - No AI"
                 })
 
             write_firebase("commands", {"status": "done"})
 
         except Exception as e:
-            write_firebase("results", {"status": "error", "message": f"Unexpected: {str(e)}"})
+            write_firebase("results", {"status": "error", "message": f"Unexpected: {str(e)}", "used_ai": False})
             write_firebase("commands", {"status": "done"})
         finally:
             for p in (temp_pdf, out_xlsx):
@@ -218,26 +128,18 @@ if isinstance(command, dict) and command.get("status") == "new":
                         pass
 
     elif cmd_type == "chat":
+        # Chat bhi ab AI ke baghair - simple jawab
         user_msg = command.get("message", "")
         st.write(f"💬 Chat aaya: {user_msg}")
-        url = "https://api.groq.com/openai/v1/chat/completions"
-        headers = {"Authorization": f"Bearer {get_groq_key()}", "Content-Type": "application/json"}
-        payload = {
-            "model": "openai/gpt-oss-120b",
-            "messages": [
-                {"role": "system", "content": "You are Salamum Bot, helpful assistant for bank statement to Excel conversion. Reply in simple English + Roman Urdu mix, short."},
-                {"role": "user", "content": user_msg}
-            ]
-        }
-        try:
-            r = requests.post(url, headers=headers, json=payload, timeout=30)
-            data = r.json()
-            if "choices" in data:
-                reply = data["choices"][0]["message"]["content"]
-            else:
-                reply = f"Groq Error: {data.get('error',{}).get('message','Unknown')} - Key check karo"
-        except Exception as e:
-            reply = f"Sorry bhai, thoda issue ha: {e}"
+        low = user_msg.lower()
+        if "price" in low or "prix" in low or "kitne" in low or "paise" in low:
+            reply = "Salamum ka price: Free = 3 pages tak, Pro = 9€ per statement, Unlimited = 59€. Pehle 3 pages free try karo bhai!"
+        elif "bank" in low or "banque" in low:
+            reply = "Abhi sirf Crédit Agricole (France) ka RELEVE DE COMPTES EN EUROS wala design support hota ha. Doosra bank bhejoge to parser mana kar dega."
+        elif "salam" in low or "hello" in low or "bonjour" in low:
+            reply = "Walaikum Salam bhai! PDF bhejo, main Excel bana dunga. Sirf Crédit Agricole wala!"
+        else:
+            reply = "Bhai main Salamum Bot hun - PDF to Excel wala. Apna Crédit Agricole ka PDF upload karo, main 10 sec me Excel bana dunga. AI nahi hun, Python Parser hun!"
         write_firebase("results", {"status": "done", "reply": reply, "type": "chat"})
         write_firebase("commands", {"status": "done"})
 
